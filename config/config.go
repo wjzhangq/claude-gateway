@@ -187,15 +187,16 @@ type IPGeoConfig struct {
 //   - OpenAIURL:     for /v1/chat/completions requests
 //   - AnthropicURL:  for /v1/messages requests
 type PublicProvider struct {
-	Name           string                       `yaml:"name"`
-	OpenAIURL      string                       `yaml:"openai_url"`    // base URL for OpenAI-compatible API
-	AnthropicURL   string                       `yaml:"anthropic_url"` // base URL for Anthropic-compatible API
-	APIKey         string                       `yaml:"api_key"`
-	Enabled        bool                         `yaml:"enabled"`
-	Models         []string                     `yaml:"models"`          // supported model names (exact match)
-	AllowedItcodes []string                     `yaml:"allowed_itcodes"` // if non-empty, restrict access to these itcodes
-	AllowedModels  []string                     `yaml:"allowed_models"`  // if non-empty, only these models are restricted; others remain open
-	ModelPricing   map[string]ModelPricingEntry `yaml:"model_pricing"`   // model name -> pricing per 1M tokens
+	Name              string                       `yaml:"name"`
+	OpenAIURL         string                       `yaml:"openai_url"`    // base URL for OpenAI-compatible API
+	AnthropicURL      string                       `yaml:"anthropic_url"` // base URL for Anthropic-compatible API
+	APIKey            string                       `yaml:"api_key"`
+	Enabled           bool                         `yaml:"enabled"`
+	Models            []string                     `yaml:"models"`          // supported model names (exact match)
+	AllowedItcodes    []string                     `yaml:"allowed_itcodes"` // if non-empty, restrict access to these itcodes
+	AllowedModels     []string                     `yaml:"allowed_models"`  // if non-empty, only these models are restricted; others remain open
+	ModelPricing      map[string]ModelPricingEntry `yaml:"model_pricing"`   // model name -> pricing per 1M tokens
+	MonthlyLimitUSD   float64                      `yaml:"monthly_limit_usd"`   // 0 = unlimited; >0 = per-user monthly spending cap in USD
 }
 
 // AttributionLeader is one selectable 负责人 (attribution group leader) for the

@@ -23,6 +23,7 @@ import AdminAWSUserDailyPage from './pages/AdminAWSUserDailyPage'
 import AdminAWSBedrockPage from './pages/AdminAWSBedrockPage'
 import AdminPublicStatsPage from './pages/AdminPublicStatsPage'
 import AdminPublicUsagePage from './pages/AdminPublicUsagePage'
+import AdminPublicLimitsPage from './pages/AdminPublicLimitsPage'
 import AdminQuotaPage from './pages/AdminQuotaPage'
 import AdminPerfTestPage from './pages/AdminPerfTestPage'
 import AdminInsightPage from './pages/AdminInsightPage'
@@ -60,6 +61,7 @@ export default function App() {
                 <Route path="/admin/backends" element={<AdminBackendsPage />} />
                 <Route path="/admin/public/stats" element={<AdminPublicStatsPage />} />
                 <Route path="/admin/public/usage" element={<AdminPublicUsagePage />} />
+                <Route path="/admin/public/limits" element={<AdminPublicLimitsPage />} />
                 <Route path="/admin/user-daily" element={<AdminUserDailyPage />} />
                 <Route path="/admin/quota" element={<AdminQuotaPage />} />
                 <Route path="/admin/perftest" element={<AdminPerfTestPage />} />

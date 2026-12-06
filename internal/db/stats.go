@@ -484,3 +484,53 @@ func (d *DB) GetGroupStats(startDate, endDate string) ([]*model.GroupStats, erro
 	}
 	return result, rows.Err()
 }
+
+// PublicProviderUserCost holds per-user cost for a single public provider.
+type PublicProviderUserCost struct {
+	UserID   int64   `json:"user_id"`
+	Itcode   string  `json:"itcode"`
+	CostUSD  float64 `json:"cost_usd"`
+	Requests int     `json:"requests"`
+}
+
+// GetPublicProviderTopUsers returns top N users by cost for a given public provider.
+// provider is the provider name (e.g., "kimi", "minimax"), and month is "YYYY-MM".
+// limit <= 0 defaults to 20.
+func (d *DB) GetPublicProviderTopUsers(provider string, month string, limit int) ([]*PublicProviderUserCost, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+
+	backend := "public:" + provider
+	startTime := month + "-01 00:00:00"
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return nil, fmt.Errorf("parse month %q: %w", month, err)
+	}
+	endTime := t.AddDate(0, 1, 0).Format("2006-01") + "-01 00:00:00"
+
+	rows, err := d.QueryRead(
+		`SELECT l.user_id, COALESCE(u.itcode, ''), SUM(l.cost_usd), COUNT(*)
+		 FROM usage_logs l
+		 LEFT JOIN users u ON u.id = l.user_id
+		 WHERE l.backend = ? AND l.created_at >= ? AND l.created_at < ?
+		 GROUP BY l.user_id
+		 ORDER BY SUM(l.cost_usd) DESC
+		 LIMIT ?`,
+		backend, startTime, endTime, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get public provider top users for %s/%s: %w", provider, month, err)
+	}
+	defer rows.Close()
+
+	var result []*PublicProviderUserCost
+	for rows.Next() {
+		u := &PublicProviderUserCost{}
+		if err := rows.Scan(&u.UserID, &u.Itcode, &u.CostUSD, &u.Requests); err != nil {
+			return nil, err
+		}
+		result = append(result, u)
+	}
+	return result, rows.Err()
+}

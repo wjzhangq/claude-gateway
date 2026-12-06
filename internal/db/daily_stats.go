@@ -2,8 +2,10 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/wjzhangq/claude-gateway/internal/auth"
 	"github.com/wjzhangq/claude-gateway/internal/model"
 )
 
@@ -221,6 +223,50 @@ func (d *DB) GetUserAWSDailyCostByDate(date string) (map[int64]float64, error) {
 			return nil, err
 		}
 		result[userID] = cost
+	}
+	return result, rows.Err()
+}
+
+// GetPublicMonthlyCostByMonth returns a map of (userID, providerName) -> total
+// public provider cost_usd for a given month. month must be "YYYY-MM".
+// Used at startup to seed the in-memory public monthly cost tracking in KeyStore.
+// Reads usage_logs directly (not daily_stats) because the daily rollup lumps
+// public and backend cost into one cost_usd column and cannot be split back out.
+func (d *DB) GetPublicMonthlyCostByMonth(month string) (map[auth.PublicMonthlyCostKey]float64, error) {
+	startTime := month + "-01 00:00:00"
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return nil, fmt.Errorf("parse month %q: %w", month, err)
+	}
+	endTime := t.AddDate(0, 1, 0).Format("2006-01") + "-01 00:00:00"
+
+	rows, err := d.QueryRead(
+		`SELECT user_id, backend, COALESCE(SUM(cost_usd), 0)
+		 FROM usage_logs
+		 WHERE backend LIKE 'public:%' AND created_at >= ? AND created_at < ?
+		 GROUP BY user_id, backend`,
+		startTime, endTime,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get public monthly cost for %s: %w", month, err)
+	}
+	defer rows.Close()
+
+	result := make(map[auth.PublicMonthlyCostKey]float64)
+	for rows.Next() {
+		var userID int64
+		var backend string
+		var cost float64
+		if err := rows.Scan(&userID, &backend, &cost); err != nil {
+			return nil, err
+		}
+		// Strip the "public:" prefix to recover the provider name recorded by
+		// publicproxy.emitUsage (Backend: "public:" + provider.Name).
+		provider := strings.TrimPrefix(backend, "public:")
+		if provider == "" {
+			continue
+		}
+		result[auth.PublicMonthlyCostKey{UserID: userID, Provider: provider}] += cost
 	}
 	return result, rows.Err()
 }

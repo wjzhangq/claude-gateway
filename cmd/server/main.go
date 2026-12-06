@@ -78,6 +78,15 @@ func main() {
 		logger.Infof("init daily costs: loaded %d user records for %s", len(dailyCosts), today)
 	}
 
+	// Seed public provider monthly costs
+	thisMonth := time.Now().Format("2006-01")
+	if publicMonthlyCosts, err := database.GetPublicMonthlyCostByMonth(thisMonth); err != nil {
+		logger.Warnf("init public monthly costs: %v", err)
+	} else {
+		keyStore.InitPublicMonthlyCosts(thisMonth, publicMonthlyCosts)
+		logger.Infof("init public monthly costs: loaded %d (user, provider) records for %s", len(publicMonthlyCosts), thisMonth)
+	}
+
 	// Load quota overrides into KeyStore cache
 	if overrides, err := database.ListUserQuotaOverrides(); err != nil {
 		logger.Warnf("init quota overrides: %v", err)
@@ -303,6 +312,10 @@ func main() {
 						if ki, ok := c.Get(middleware.CtxKeyInfo); ok && publicH.CheckDailyLimit(c, ki) {
 							return
 						}
+						// Also enforce per-provider monthly limit if configured
+						if ki, ok := c.Get(middleware.CtxKeyInfo); ok && publicH.CheckMonthlyLimit(c, ki, provider) {
+							return
+						}
 						logger.Infof("routing to public provider %s for model %s", provider.Name, reqJSON.Model)
 						publicH.Forward(c, path, body, reqJSON.Model, provider)
 						return
@@ -397,6 +410,7 @@ func main() {
 		adminAPI.GET("/usage/daily", statsH.GetDailyStats)
 		adminAPI.GET("/usage/user-daily", statsH.GetUserDailyCostRanking)
 		adminAPI.GET("/backends/stats", statsH.GetBackendStats)
+		adminAPI.GET("/public/providers/:provider/top-users", statsH.GetPublicProviderUsers)
 		adminAPI.GET("/backends/status", func(c *gin.Context) {
 			backends := lb.GetBackends()
 			for i := range backends {

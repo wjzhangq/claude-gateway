@@ -371,6 +371,8 @@ func (h *Handler) emitUsage(keyInfo interface{}, keyStr string, provider *config
 	// Accumulate daily cost for per-user quota tracking (统一统计所有请求)
 	if cost > 0 {
 		h.keyStore.AddDailyCost(info.UserID, cost)
+		// Also accumulate monthly cost per provider for per-provider monthly limit enforcement
+		h.keyStore.AddPublicMonthlyCost(info.UserID, provider.Name, cost)
 	}
 }
 
@@ -404,6 +406,36 @@ func (h *Handler) CheckDailyLimit(c *gin.Context, keyInfo interface{}) bool {
 		"error": gin.H{
 			"type":    "rate_limit_error",
 			"message": "Daily backend spending limit exceeded. Please try again tomorrow.",
+		},
+	})
+	return true
+}
+
+// CheckMonthlyLimit enforces the per-provider, per-user monthly spending cap
+// configured as public_providers[].monthly_limit_usd. Each provider has its own
+// independent budget: spend on kimi does not consume the minimax allowance.
+// A limit of 0 (absent from config) means unlimited, following the project-wide
+// "0 = unlimited" convention.
+// Returns true when the request was rejected (caller must stop processing).
+func (h *Handler) CheckMonthlyLimit(c *gin.Context, keyInfo interface{}, provider *config.PublicProvider) bool {
+	if provider == nil || provider.MonthlyLimitUSD <= 0 {
+		return false
+	}
+	info, ok := keyInfo.(*auth.KeyInfo)
+	if !ok || info == nil {
+		return false
+	}
+	spent := h.keyStore.GetPublicMonthlyCost(info.UserID, provider.Name)
+	if spent < provider.MonthlyLimitUSD {
+		return false
+	}
+	logger.Warnf("monthly public limit exceeded: user_id=%d provider=%s month=%.4f limit=%.4f",
+		info.UserID, provider.Name, spent, provider.MonthlyLimitUSD)
+	c.JSON(http.StatusTooManyRequests, gin.H{
+		"type": "error",
+		"error": gin.H{
+			"type":    "rate_limit_error",
+			"message": "Monthly spending limit for " + provider.Name + " exceeded. Please try again next month.",
 		},
 	})
 	return true

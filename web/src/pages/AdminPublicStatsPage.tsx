@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { adminGetBackendStats } from '../api'
+import { adminGetBackendStats, adminGetPublicProviderTopUsers } from '../api'
 import { toDateStr } from '../utils/time'
 
 interface BackendStat {
@@ -9,6 +9,13 @@ interface BackendStat {
   cost_usd: number
   avg_latency_ms: number
   error_count: number
+}
+
+interface ProviderUserCost {
+  user_id: number
+  itcode: string
+  cost_usd: number
+  requests: number
 }
 
 function SkeletonRow() {
@@ -27,6 +34,9 @@ export default function AdminPublicStatsPage() {
   const [date, setDate] = useState(() => toDateStr(new Date()))
   const [stats, setStats] = useState<BackendStat[]>([])
   const [loading, setLoading] = useState(true)
+  const [selectedProvider, setSelectedProvider] = useState<string | null>(null)
+  const [topUsers, setTopUsers] = useState<ProviderUserCost[]>([])
+  const [loadingTopUsers, setLoadingTopUsers] = useState(false)
 
   // Load stats for the selected date
   const load = (d: string) => {
@@ -40,7 +50,25 @@ export default function AdminPublicStatsPage() {
       .finally(() => setLoading(false))
   }
 
+  // Load top users for a specific provider
+  const loadTopUsers = (provider: string) => {
+    setLoadingTopUsers(true)
+    const month = date.substring(0, 7) // Convert YYYY-MM-DD to YYYY-MM
+    adminGetPublicProviderTopUsers(provider, { month, limit: 10 })
+      .then((res) => {
+        setTopUsers(res.data.users || [])
+      })
+      .catch(() => setTopUsers([]))
+      .finally(() => setLoadingTopUsers(false))
+  }
+
   useEffect(() => { load(date) }, [date])
+
+  useEffect(() => {
+    if (selectedProvider) {
+      loadTopUsers(selectedProvider)
+    }
+  }, [selectedProvider, date])
 
   const shiftDate = (days: number) => {
     setDate((d) => toDateStr(new Date(new Date(d).getTime() + days * 86400000)))
@@ -137,10 +165,21 @@ export default function AdminPublicStatsPage() {
             ) : (
               providerStats.map((s) => {
                 const pct = totalRequests > 0 ? ((s.requests / totalRequests) * 100).toFixed(1) : '0'
+                const isSelected = selectedProvider === s.provider
                 return (
-                  <tr key={s.backend} className="hover:bg-gray-50/50 transition-colors">
+                  <tr
+                    key={s.backend}
+                    className="hover:bg-indigo-50/50 transition-colors cursor-pointer"
+                    onClick={() => setSelectedProvider(s.provider)}
+                  >
                     <td className="px-4 py-3.5">
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold ring-1 ${
+                          isSelected
+                            ? 'bg-indigo-100 text-indigo-800 ring-indigo-200'
+                            : 'bg-indigo-50 text-indigo-700 ring-indigo-100'
+                        }`}
+                      >
                         {s.provider}
                       </span>
                     </td>
@@ -169,6 +208,64 @@ export default function AdminPublicStatsPage() {
           </tbody>
         </table>
       </div>
+
+      {/* Top users by provider */}
+      {selectedProvider && (
+        <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden mt-6">
+          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-gray-700">
+              Top 10 Spenders — {selectedProvider} ({date.substring(0, 7)})
+            </h3>
+            <button
+              onClick={() => setSelectedProvider(null)}
+              className="text-gray-400 hover:text-gray-600 text-lg font-semibold"
+            >
+              ×
+            </button>
+          </div>
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50/80">
+              <tr>
+                {['User ID', 'Itcode', 'Requests', 'Cost (USD)'].map((h) => (
+                  <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-400 uppercase tracking-wide">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {loadingTopUsers ? (
+                Array.from({ length: 3 }).map((_, i) => (
+                  <tr key={i}>
+                    {[80, 100, 60, 70].map((w, j) => (
+                      <td key={j} className="px-4 py-3.5">
+                        <div className="skeleton h-3.5 rounded" style={{ width: w }} />
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              ) : topUsers.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-10 text-center text-sm text-gray-400">
+                    No usage data for this provider this month
+                  </td>
+                </tr>
+              ) : (
+                topUsers.map((u, idx) => (
+                  <tr key={`${u.user_id}-${idx}`} className="hover:bg-gray-50/50 transition-colors">
+                    <td className="px-4 py-3.5 font-mono text-gray-700">{u.user_id}</td>
+                    <td className="px-4 py-3.5">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-green-50 text-green-700 ring-1 ring-green-100">
+                        {u.itcode || '(no itcode)'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 text-gray-700">{u.requests.toLocaleString()}</td>
+                    <td className="px-4 py-3.5 font-semibold text-orange-600">${u.cost_usd.toFixed(2)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

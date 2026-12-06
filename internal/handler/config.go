@@ -32,9 +32,10 @@ type limitsResponse struct {
 }
 
 type providerRestrictionResponse struct {
-	Name          string   `json:"name"`
-	AllowedModels []string `json:"allowed_models"`
-	AllowedItcodes []string `json:"allowed_itcodes"`
+	Name              string   `json:"name"`
+	AllowedModels     []string `json:"allowed_models"`
+	AllowedItcodes    []string `json:"allowed_itcodes"`
+	MonthlyLimitUSD   float64  `json:"monthly_limit_usd"`
 }
 
 type userLimitResponse struct {
@@ -70,11 +71,12 @@ func (h *ConfigHandler) GetLimits(c *gin.Context) {
 	}
 	var restrictions []providerRestrictionResponse
 	for _, p := range h.cfg.PublicProviders {
-		if len(p.AllowedItcodes) > 0 || len(p.AllowedModels) > 0 {
+		if len(p.AllowedItcodes) > 0 || len(p.AllowedModels) > 0 || p.MonthlyLimitUSD > 0 {
 			restrictions = append(restrictions, providerRestrictionResponse{
-				Name:           p.Name,
-				AllowedModels:  p.AllowedModels,
-				AllowedItcodes: p.AllowedItcodes,
+				Name:            p.Name,
+				AllowedModels:   p.AllowedModels,
+				AllowedItcodes:  p.AllowedItcodes,
+				MonthlyLimitUSD: p.MonthlyLimitUSD,
 			})
 		}
 	}

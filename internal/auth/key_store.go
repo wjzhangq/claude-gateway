@@ -9,6 +9,12 @@ import (
 	"github.com/wjzhangq/claude-gateway/internal/model"
 )
 
+// PublicMonthlyCostKey uniquely identifies a user + provider monthly cost bucket.
+type PublicMonthlyCostKey struct {
+	UserID   int64
+	Provider string
+}
+
 // KeyInfo is the in-memory representation of an active API key.
 type KeyInfo struct {
 	KeyID            int64
@@ -33,25 +39,28 @@ type KeyInfo struct {
 
 // KeyStore holds all active API keys in memory for O(1) lookup.
 type KeyStore struct {
-	mu               sync.RWMutex
-	keys             map[string]*KeyInfo // key string -> KeyInfo
-	dailyCosts       map[int64]float64   // userID -> today's accumulated backend cost (USD)
-	dailyCostDate    string              // "YYYY-MM-DD" of the current daily cost window
-	awsDailyCosts    map[int64]float64   // userID -> today's accumulated AWS cost (USD)
-	awsDailyCostDate string              // "YYYY-MM-DD" of the current AWS daily cost window
-	awsMonthlyCosts  map[int64]float64   // userID -> this month's accumulated AWS cost (USD)
-	awsMonthlyCostMonth string           // "YYYY-MM" of the current AWS monthly cost window
-	quotaOverrides   map[int64]float64   // userID -> active quota_usd override (0 = no override)
+	mu                       sync.RWMutex
+	keys                     map[string]*KeyInfo // key string -> KeyInfo
+	dailyCosts               map[int64]float64   // userID -> today's accumulated backend cost (USD)
+	dailyCostDate            string              // "YYYY-MM-DD" of the current daily cost window
+	awsDailyCosts            map[int64]float64   // userID -> today's accumulated AWS cost (USD)
+	awsDailyCostDate         string              // "YYYY-MM-DD" of the current AWS daily cost window
+	awsMonthlyCosts          map[int64]float64   // userID -> this month's accumulated AWS cost (USD)
+	awsMonthlyCostMonth      string              // "YYYY-MM" of the current AWS monthly cost window
+	publicMonthlyCosts       map[PublicMonthlyCostKey]float64 // (userID, provider) -> this month's accumulated cost (USD)
+	publicMonthlyCostMonth   string              // "YYYY-MM" of the current public monthly cost window
+	quotaOverrides           map[int64]float64   // userID -> active quota_usd override (0 = no override)
 }
 
 // NewKeyStore creates an empty KeyStore.
 func NewKeyStore() *KeyStore {
 	return &KeyStore{
-		keys:            make(map[string]*KeyInfo),
-		dailyCosts:      make(map[int64]float64),
-		awsDailyCosts:   make(map[int64]float64),
-		awsMonthlyCosts: make(map[int64]float64),
-		quotaOverrides:  make(map[int64]float64),
+		keys:               make(map[string]*KeyInfo),
+		dailyCosts:         make(map[int64]float64),
+		awsDailyCosts:      make(map[int64]float64),
+		awsMonthlyCosts:    make(map[int64]float64),
+		publicMonthlyCosts: make(map[PublicMonthlyCostKey]float64),
+		quotaOverrides:     make(map[int64]float64),
 	}
 }
 
@@ -398,6 +407,51 @@ func (ks *KeyStore) InitAWSDailyCosts(date string, costs map[int64]float64) {
 	ks.awsDailyCosts = make(map[int64]float64, len(costs))
 	for uid, c := range costs {
 		ks.awsDailyCosts[uid] = c
+	}
+	ks.mu.Unlock()
+}
+
+// ── Public Monthly cost tracking ─────────────────────────────────────────────
+
+// checkAndResetPublicMonthly resets publicMonthlyCosts if the month has rolled over.
+// Must be called with ks.mu held (write lock).
+func (ks *KeyStore) checkAndResetPublicMonthly() {
+	month := thisMonthStr()
+	if ks.publicMonthlyCostMonth != month {
+		ks.publicMonthlyCosts = make(map[PublicMonthlyCostKey]float64)
+		ks.publicMonthlyCostMonth = month
+	}
+}
+
+// AddPublicMonthlyCost accumulates public provider spend for a user this month. Thread-safe.
+func (ks *KeyStore) AddPublicMonthlyCost(userID int64, provider string, costUSD float64) {
+	if costUSD <= 0 {
+		return
+	}
+	ks.mu.Lock()
+	ks.checkAndResetPublicMonthly()
+	key := PublicMonthlyCostKey{UserID: userID, Provider: provider}
+	ks.publicMonthlyCosts[key] += costUSD
+	ks.mu.Unlock()
+}
+
+// GetPublicMonthlyCost returns this month's accumulated public provider spend for a user. Thread-safe.
+func (ks *KeyStore) GetPublicMonthlyCost(userID int64, provider string) float64 {
+	ks.mu.Lock()
+	ks.checkAndResetPublicMonthly()
+	key := PublicMonthlyCostKey{UserID: userID, Provider: provider}
+	cost := ks.publicMonthlyCosts[key]
+	ks.mu.Unlock()
+	return cost
+}
+
+// InitPublicMonthlyCosts seeds the in-memory public monthly cost map from a pre-fetched snapshot.
+func (ks *KeyStore) InitPublicMonthlyCosts(month string, costs map[PublicMonthlyCostKey]float64) {
+	ks.mu.Lock()
+	ks.publicMonthlyCostMonth = month
+	ks.publicMonthlyCosts = make(map[PublicMonthlyCostKey]float64, len(costs))
+	for key, c := range costs {
+		ks.publicMonthlyCosts[key] = c
 	}
 	ks.mu.Unlock()
 }

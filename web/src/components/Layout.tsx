@@ -24,6 +24,7 @@ const adminNav = [
   { to: '/admin/backends', label: 'Backend 统计' },
   { to: '/admin/public/stats', label: 'Public 统计' },
   { to: '/admin/public/usage', label: 'Public 日志' },
+  { to: '/admin/public/limits', label: 'Public 限额' },
   { to: '/admin/quota', label: '额度设置' },
   { to: '/admin/perftest', label: '性能测试' },
 ]

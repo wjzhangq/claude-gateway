@@ -135,6 +135,11 @@ export const adminGetGroupStats = (params?: Record<string, string>) =>
 // Admin - Public providers (usage logs filtered by backend=public:)
 export const adminGetPublicUsage = (params?: Record<string, string | number>) =>
   api.get('/admin/api/usage', { params: { ...params, backend: 'public:' } })
+// Admin - Public provider top spenders for a month (YYYY-MM)
+export const adminGetPublicProviderTopUsers = (
+  provider: string,
+  params?: Record<string, string | number>
+) => api.get(`/admin/api/public/providers/${encodeURIComponent(provider)}/top-users`, { params })
 // Playground — uses the gateway's own /v1 endpoints with a user's API key
 export const playgroundListModels = (apiKey: string) =>
   api.get('/v1/models', { headers: { Authorization: `Bearer ${apiKey}` }, timeout: 30000 })

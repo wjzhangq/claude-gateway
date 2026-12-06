@@ -94,3 +94,96 @@ func TestSnapshotDailyCosts_Concurrent(t *testing.T) {
 		t.Errorf("total spend = %v, want 50", total)
 	}
 }
+
+// ─── Tests for public monthly cost tracking ───
+
+func TestPublicMonthlyCost_AddAndGet(t *testing.T) {
+	ks := auth.NewKeyStore()
+
+	// Add cost for user 1, provider kimi
+	ks.AddPublicMonthlyCost(1, "kimi", 5.5)
+	ks.AddPublicMonthlyCost(1, "kimi", 2.5)
+
+	got := ks.GetPublicMonthlyCost(1, "kimi")
+	if got != 8.0 {
+		t.Errorf("GetPublicMonthlyCost(1, kimi) = %.1f, want 8.0", got)
+	}
+
+	// Different provider, same user
+	ks.AddPublicMonthlyCost(1, "minimax", 3.0)
+	got = ks.GetPublicMonthlyCost(1, "minimax")
+	if got != 3.0 {
+		t.Errorf("GetPublicMonthlyCost(1, minimax) = %.1f, want 3.0", got)
+	}
+
+	// Verify kimi cost unaffected
+	got = ks.GetPublicMonthlyCost(1, "kimi")
+	if got != 8.0 {
+		t.Errorf("after adding minimax, kimi cost = %.1f, want 8.0", got)
+	}
+}
+
+func TestPublicMonthlyCost_InitAndReset(t *testing.T) {
+	ks := auth.NewKeyStore()
+	month := time.Now().Format("2006-01")
+
+	// Seed initial costs
+	initial := map[auth.PublicMonthlyCostKey]float64{
+		{UserID: 1, Provider: "kimi"}:     10.0,
+		{UserID: 2, Provider: "minimax"}: 5.0,
+	}
+	ks.InitPublicMonthlyCosts(month, initial)
+
+	// Verify seeded values
+	if got := ks.GetPublicMonthlyCost(1, "kimi"); got != 10.0 {
+		t.Errorf("after init, GetPublicMonthlyCost(1, kimi) = %.1f, want 10.0", got)
+	}
+	if got := ks.GetPublicMonthlyCost(2, "minimax"); got != 5.0 {
+		t.Errorf("after init, GetPublicMonthlyCost(2, minimax) = %.1f, want 5.0", got)
+	}
+
+	// Add more cost (should accumulate, not overwrite)
+	ks.AddPublicMonthlyCost(1, "kimi", 1.0)
+	if got := ks.GetPublicMonthlyCost(1, "kimi"); got != 11.0 {
+		t.Errorf("after AddPublicMonthlyCost, GetPublicMonthlyCost(1, kimi) = %.1f, want 11.0", got)
+	}
+}
+
+func TestPublicMonthlyCost_IgnoresNonPositive(t *testing.T) {
+	ks := auth.NewKeyStore()
+
+	ks.AddPublicMonthlyCost(1, "kimi", 0)
+	ks.AddPublicMonthlyCost(1, "kimi", -5.0)
+
+	if got := ks.GetPublicMonthlyCost(1, "kimi"); got != 0 {
+		t.Errorf("after adding non-positive costs, got %.1f, want 0", got)
+	}
+}
+
+func TestPublicMonthlyCost_ThreadSafe(t *testing.T) {
+	ks := auth.NewKeyStore()
+	var wg sync.WaitGroup
+
+	// 20 goroutines, each adding cost for different user+provider pairs
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(uid int64, prov string) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				ks.AddPublicMonthlyCost(uid, prov, 1.0)
+			}
+		}(int64(i%5), []string{"kimi", "minimax", "deepseek"}[i%3])
+	}
+	wg.Wait()
+
+	// Verify total (should be stable despite concurrent access)
+	var total float64
+	for uid := int64(0); uid < 5; uid++ {
+		for _, prov := range []string{"kimi", "minimax", "deepseek"} {
+			total += ks.GetPublicMonthlyCost(uid, prov)
+		}
+	}
+	if total != 200.0 {
+		t.Errorf("total accumulated = %.1f, want 200.0", total)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/wjzhangq/claude-gateway/config"
 	"github.com/wjzhangq/claude-gateway/internal/auth"
 	"github.com/wjzhangq/claude-gateway/internal/db"
+	"github.com/wjzhangq/claude-gateway/internal/logger"
 	"github.com/wjzhangq/claude-gateway/internal/middleware"
 	"github.com/wjzhangq/claude-gateway/internal/quota"
 )
@@ -470,6 +471,37 @@ func (h *StatsHandler) ExportUsage(c *gin.Context) {
 // GetGroups godoc: GET /admin/api/groups
 func (h *StatsHandler) GetGroups(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"groups": h.config.Groups})
+}
+
+// GetPublicProviderUsers godoc: GET /admin/api/public/providers/:provider/top-users
+// Query: month=YYYY-MM (optional, defaults to current month), limit=N (optional, defaults to 20)
+func (h *StatsHandler) GetPublicProviderUsers(c *gin.Context) {
+	provider := c.Param("provider")
+	if provider == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provider required"})
+		return
+	}
+
+	month := c.DefaultQuery("month", time.Now().Format("2006-01"))
+	limit := 20
+	if l := c.Query("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	users, err := h.db.GetPublicProviderTopUsers(provider, month, limit)
+	if err != nil {
+		logger.Errorf("get public provider top users: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "query failed"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"provider": provider,
+		"month":    month,
+		"users":    users,
+	})
 }
 
 // UpdateConfig replaces the config reference (used during reload).
