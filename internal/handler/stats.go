@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -167,6 +168,14 @@ func (h *StatsHandler) GetMyDailyStats(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"stats": stats})
 }
 
+// PublicMonthlyLimit holds public provider monthly usage and limit info.
+type PublicMonthlyLimit struct {
+	Name     string  `json:"name"`
+	LimitUSD float64 `json:"limit_usd"`
+	UsedUSD  float64 `json:"used_usd"`
+	LeftUSD  float64 `json:"left_usd"`
+}
+
 // GetMyDashboard godoc: GET /api/dashboard — returns quota and remaining balance for the current user.
 func (h *StatsHandler) GetMyDashboard(c *gin.Context) {
 	userID := c.GetInt64(middleware.CtxUserID)
@@ -217,6 +226,27 @@ func (h *StatsHandler) GetMyDashboard(c *gin.Context) {
 		}
 	}
 
+	// Public monthly limits for each enabled provider with a limit
+	var publicMonthly []PublicMonthlyLimit
+	if h.config != nil {
+		for _, p := range h.config.PublicProviders {
+			if !p.Enabled || p.MonthlyLimitUSD <= 0 {
+				continue
+			}
+			used := h.keyStore.GetPublicMonthlyCost(userID, p.Name)
+			left := p.MonthlyLimitUSD - used
+			if left < 0 {
+				left = 0
+			}
+			publicMonthly = append(publicMonthly, PublicMonthlyLimit{
+				Name:     p.Name,
+				LimitUSD: p.MonthlyLimitUSD,
+				UsedUSD:  used,
+				LeftUSD:  left,
+			})
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"backend_daily_limit":     effectiveBackendLimit,
 		"backend_daily_used":      backendUsed,
@@ -224,6 +254,7 @@ func (h *StatsHandler) GetMyDashboard(c *gin.Context) {
 		"aws_daily_limit":         effectiveAWSLimit,
 		"aws_daily_used":          awsUsed,
 		"aws_daily_remaining":     awsRemaining,
+		"public_monthly":          publicMonthly,
 	})
 }
 
@@ -490,7 +521,12 @@ func (h *StatsHandler) GetPublicProviderUsers(c *gin.Context) {
 		}
 	}
 
-	users, err := h.db.GetPublicProviderTopUsers(provider, month, limit)
+	// Fast path: the current month is served from the in-memory counters that
+	// also drive limit enforcement, avoiding a scan of usage_logs.
+	users, ok, err := h.getPublicProviderUsersFromSnapshot(provider, month, limit)
+	if err == nil && !ok {
+		users, err = h.db.GetPublicProviderTopUsers(provider, month, limit)
+	}
 	if err != nil {
 		logger.Errorf("get public provider top users: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "query failed"})
@@ -502,6 +538,91 @@ func (h *StatsHandler) GetPublicProviderUsers(c *gin.Context) {
 		"month":    month,
 		"users":    users,
 	})
+}
+
+// getPublicProviderUsersFromSnapshot returns top users for a provider from the
+// in-memory snapshot, sorted by CostUSD desc, Requests desc, UserID asc.
+// ok is false when the snapshot covers a different month than requested
+// (e.g. right at a month boundary); the caller should then fall back to the DB.
+func (h *StatsHandler) getPublicProviderUsersFromSnapshot(provider, month string, limit int) (result []*db.PublicProviderUserCost, ok bool, err error) {
+	snapMonth, costs, requests := h.keyStore.SnapshotPublicMonthlyUsage()
+	if snapMonth != month {
+		return nil, false, nil
+	}
+
+	type userEntry struct {
+		userID   int64
+		costUSD  float64
+		requests int
+	}
+	// Union keys from both maps: failed requests add to requests but not costs,
+	// and the DB query (COUNT(*) over usage_logs) includes those users too.
+	byUser := make(map[int64]*userEntry)
+	get := func(uid int64) *userEntry {
+		e := byUser[uid]
+		if e == nil {
+			e = &userEntry{userID: uid}
+			byUser[uid] = e
+		}
+		return e
+	}
+	for key, cost := range costs {
+		if key.Provider == provider {
+			get(key.UserID).costUSD = cost
+		}
+	}
+	for key, n := range requests {
+		if key.Provider == provider {
+			get(key.UserID).requests = n
+		}
+	}
+	entries := make([]*userEntry, 0, len(byUser))
+	for _, e := range byUser {
+		entries = append(entries, e)
+	}
+
+	// Sort by CostUSD desc, Requests desc, UserID asc
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].costUSD != entries[j].costUSD {
+			return entries[i].costUSD > entries[j].costUSD
+		}
+		if entries[i].requests != entries[j].requests {
+			return entries[i].requests > entries[j].requests
+		}
+		return entries[i].userID < entries[j].userID
+	})
+
+	// Apply limit
+	if limit > 0 && len(entries) > limit {
+		entries = entries[:limit]
+	}
+
+	for _, e := range entries {
+		result = append(result, &db.PublicProviderUserCost{
+			UserID:   e.userID,
+			CostUSD:  e.costUSD,
+			Requests: e.requests,
+		})
+	}
+
+	// Batch lookup itcodes
+	if len(result) > 0 {
+		ids := make([]int64, len(result))
+		for i, u := range result {
+			ids[i] = u.UserID
+		}
+		itcodeMap, err := h.db.GetItcodesByIDs(ids)
+		if err != nil {
+			return nil, false, fmt.Errorf("get itcodes: %w", err)
+		}
+		for _, u := range result {
+			if itcode, ok := itcodeMap[u.UserID]; ok {
+				u.Itcode = itcode
+			}
+		}
+	}
+
+	return result, true, nil
 }
 
 // UpdateConfig replaces the config reference (used during reload).

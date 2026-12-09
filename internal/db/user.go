@@ -105,6 +105,34 @@ func (d *DB) GetUserByID(id int64) (*model.User, error) {
 	return u, err
 }
 
+// GetItcodesByIDs returns id → itcode for the given user IDs in one query.
+// Unknown IDs are simply absent from the result.
+func (d *DB) GetItcodesByIDs(ids []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := d.QueryRead(`SELECT id, itcode FROM users WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var itcode string
+		if err := rows.Scan(&id, &itcode); err != nil {
+			return nil, err
+		}
+		out[id] = itcode
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) ListUsers() ([]*model.User, error) {
 	rows, err := d.QueryRead(
 		`SELECT id, itcode, name, role, status, group_id, daily_quota_usd, aws_daily_quota_usd, aws_enabled, created_at, updated_at FROM users ORDER BY id`)

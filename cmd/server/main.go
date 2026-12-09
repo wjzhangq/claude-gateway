@@ -87,6 +87,14 @@ func main() {
 		logger.Infof("init public monthly costs: loaded %d (user, provider) records for %s", len(publicMonthlyCosts), thisMonth)
 	}
 
+	// Seed public provider monthly request counts
+	if publicMonthlyRequests, err := database.GetPublicMonthlyRequestsByMonth(thisMonth); err != nil {
+		logger.Warnf("init public monthly requests: %v", err)
+	} else {
+		keyStore.InitPublicMonthlyRequests(thisMonth, publicMonthlyRequests)
+		logger.Infof("init public monthly requests: loaded %d (user, provider) records for %s", len(publicMonthlyRequests), thisMonth)
+	}
+
 	// Load quota overrides into KeyStore cache
 	if overrides, err := database.ListUserQuotaOverrides(); err != nil {
 		logger.Warnf("init quota overrides: %v", err)

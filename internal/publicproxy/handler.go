@@ -374,6 +374,9 @@ func (h *Handler) emitUsage(keyInfo interface{}, keyStr string, provider *config
 		// Also accumulate monthly cost per provider for per-provider monthly limit enforcement
 		h.keyStore.AddPublicMonthlyCost(info.UserID, provider.Name, cost)
 	}
+	// Count every emitted record (including failed / zero-cost ones) so the
+	// in-memory count matches COUNT(*) over usage_logs.
+	h.keyStore.AddPublicMonthlyRequest(info.UserID, provider.Name)
 }
 
 // CheckDailyLimit enforces the shared per-user daily spending quota on the

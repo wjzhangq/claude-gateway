@@ -270,3 +270,44 @@ func (d *DB) GetPublicMonthlyCostByMonth(month string) (map[auth.PublicMonthlyCo
 	}
 	return result, rows.Err()
 }
+
+// GetPublicMonthlyRequestsByMonth returns a map of (userID, providerName) ->
+// COUNT(*) of public provider usage_logs rows for a given month ("YYYY-MM").
+// Used at startup to seed the in-memory request counters in KeyStore so the
+// current-month fast path matches a direct COUNT(*) over usage_logs.
+func (d *DB) GetPublicMonthlyRequestsByMonth(month string) (map[auth.PublicMonthlyCostKey]int, error) {
+	startTime := month + "-01 00:00:00"
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return nil, fmt.Errorf("parse month %q: %w", month, err)
+	}
+	endTime := t.AddDate(0, 1, 0).Format("2006-01") + "-01 00:00:00"
+
+	rows, err := d.QueryRead(
+		`SELECT user_id, backend, COUNT(*)
+		 FROM usage_logs
+		 WHERE backend LIKE 'public:%' AND created_at >= ? AND created_at < ?
+		 GROUP BY user_id, backend`,
+		startTime, endTime,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get public monthly requests for %s: %w", month, err)
+	}
+	defer rows.Close()
+
+	result := make(map[auth.PublicMonthlyCostKey]int)
+	for rows.Next() {
+		var userID int64
+		var backend string
+		var n int
+		if err := rows.Scan(&userID, &backend, &n); err != nil {
+			return nil, err
+		}
+		provider := strings.TrimPrefix(backend, "public:")
+		if provider == "" {
+			continue
+		}
+		result[auth.PublicMonthlyCostKey{UserID: userID, Provider: provider}] += n
+	}
+	return result, rows.Err()
+}

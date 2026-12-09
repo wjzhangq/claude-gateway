@@ -83,7 +83,7 @@ export default function AdminPublicLimitsPage() {
     if (selectedProvider) {
       loadTopUsers(selectedProvider)
     }
-  }, [selectedProvider, month, providers])
+  }, [selectedProvider, month])
 
   const currentProvider = providers.find((p) => p.name === selectedProvider)
   const usersAtLimit = topUsers.filter((u) => u.limitReached).length
@@ -259,7 +259,7 @@ export default function AdminPublicLimitsPage() {
           <li>• 月度限额为 0 时表示无限制（该 provider 不受限）</li>
           <li>• 超限用户收到 429 错误，提示"Monthly spending limit exceeded. Please try again next month."</li>
           <li>• 配置在 config.yaml 的 public_providers 下，格式：monthly_limit_usd: 100</li>
-          <li>• 月度成本每天早上 00:00（UTC+8）重置，不是按自然月（开发中可能需要调整时区）</li>
+          <li>• 月度成本每月1号00:00（UTC+8）重置</li>
         </ul>
       </div>
     </div>
