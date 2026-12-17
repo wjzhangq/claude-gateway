@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, switchKeyChannel, setLockedModel } from '../api'
+import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, switchKeyChannel, setLockedModel, playgroundListModels } from '../api'
 import { useAuth } from '../context/AuthContext'
 import { formatTime, formatDate } from '../utils/time'
 
@@ -46,11 +46,51 @@ export default function APIKeysPage() {
   const [renameValue, setRenameValue] = useState('')
   const [lockingId, setLockingId] = useState<number | null>(null)
   const [lockValue, setLockValue] = useState('')
+  const [expandedId, setExpandedId] = useState<number | null>(null)
+  const [teamaiLoadingId, setTeamaiLoadingId] = useState<number | null>(null)
+
+  const TEAMAI_BASE_URL = 'https://sky.tinyandbeautiful.com/v1'
+  const TEAMAI_CONTEXT_WINDOW = 200000
 
   const handleCopy = (id: number, key: string) => {
     navigator.clipboard.writeText(key)
     setCopied(id)
     setTimeout(() => setCopied(null), 2000)
+  }
+
+  const buildTeamAIUrl = (k: APIKey, models: string[]) => {
+    const params = new URLSearchParams({
+      name: k.name || 'Sky Gateway',
+      baseUrl: TEAMAI_BASE_URL,
+      apiKey: k.key,
+      apiType: 'openai-compatible',
+      contextWindow: String(TEAMAI_CONTEXT_WINDOW),
+    })
+    if (models.length > 0) {
+      params.set('models', models.join(','))
+    }
+    return `teamai://action/add-model?${params.toString()}`
+  }
+
+  const handleTeamAI = async (k: APIKey) => {
+    if (teamaiLoadingId === k.id) return
+    setTeamaiLoadingId(k.id)
+    try {
+      let models: string[] = []
+      if (k.locked_model) {
+        models = [k.locked_model]
+      } else {
+        try {
+          const res = await playgroundListModels(k.key)
+          models = res.data.data?.map((m: { id: string }) => m.id) || []
+        } catch {
+          // 取模型失败时不带 models 参数跳转
+        }
+      }
+      window.location.href = buildTeamAIUrl(k, models)
+    } finally {
+      setTeamaiLoadingId(null)
+    }
   }
 
   const load = () => {
@@ -297,16 +337,33 @@ export default function APIKeysPage() {
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <div className="flex items-center gap-3">
                       <button
-                        onClick={() => setRevealedId(revealedId === k.id ? null : k.id)}
-                        className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
-                      >
-                        {revealedId === k.id ? '隐藏' : '查看'}
-                      </button>
-                      <button
                         onClick={() => handleCopy(k.id, k.key)}
                         className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
                       >
                         {copied === k.id ? '✓ 已复制' : '复制'}
+                      </button>
+                      <button
+                        onClick={() => handleTeamAI(k)}
+                        disabled={teamaiLoadingId === k.id}
+                        className="text-xs text-indigo-500 hover:text-indigo-700 disabled:opacity-50 transition-colors"
+                        title="配置到 TeamAI"
+                      >
+                        {teamaiLoadingId === k.id ? '跳转中...' : 'TeamAI'}
+                      </button>
+                      <button
+                        onClick={() => setExpandedId(expandedId === k.id ? null : k.id)}
+                        className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
+                      >
+                        {expandedId === k.id ? '收起 ▴' : '更多 ▾'}
+                      </button>
+                    </div>
+                    {expandedId === k.id && (
+                    <div className="flex items-center gap-3 mt-2">
+                      <button
+                        onClick={() => setRevealedId(revealedId === k.id ? null : k.id)}
+                        className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
+                      >
+                        {revealedId === k.id ? '隐藏' : '查看'}
                       </button>
                       <button
                         onClick={() => startRename(k)}
@@ -337,6 +394,7 @@ export default function APIKeysPage() {
                         </button>
                       )}
                     </div>
+                    )}
                   </td>
                 </tr>
               ))
