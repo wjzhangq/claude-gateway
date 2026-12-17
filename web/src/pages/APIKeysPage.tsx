@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, switchKeyChannel, setLockedModel, playgroundListModels } from '../api'
+import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, switchKeyChannel, setLockedModel } from '../api'
 import { useAuth } from '../context/AuthContext'
 import { formatTime, formatDate } from '../utils/time'
 
@@ -47,10 +47,12 @@ export default function APIKeysPage() {
   const [lockingId, setLockingId] = useState<number | null>(null)
   const [lockValue, setLockValue] = useState('')
   const [expandedId, setExpandedId] = useState<number | null>(null)
-  const [teamaiLoadingId, setTeamaiLoadingId] = useState<number | null>(null)
+  const [teamaiUrl, setTeamaiUrl] = useState<string | null>(null)
+  const [teamaiUrlCopied, setTeamaiUrlCopied] = useState(false)
 
   const TEAMAI_BASE_URL = 'https://sky.tinyandbeautiful.com/v1'
   const TEAMAI_CONTEXT_WINDOW = 200000
+  const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
   const handleCopy = (id: number, key: string) => {
     navigator.clipboard.writeText(key)
@@ -58,39 +60,40 @@ export default function APIKeysPage() {
     setTimeout(() => setCopied(null), 2000)
   }
 
-  const buildTeamAIUrl = (k: APIKey, models: string[]) => {
+  const buildTeamAIUrl = (k: APIKey) => {
     const params = new URLSearchParams({
       name: k.name || 'Sky Gateway',
       baseUrl: TEAMAI_BASE_URL,
       apiKey: k.key,
       apiType: 'openai-compatible',
       contextWindow: String(TEAMAI_CONTEXT_WINDOW),
+      models: k.locked_model || DEFAULT_MODEL,
     })
-    if (models.length > 0) {
-      params.set('models', models.join(','))
-    }
     return `teamai://action/add-model?${params.toString()}`
   }
 
-  const handleTeamAI = async (k: APIKey) => {
-    if (teamaiLoadingId === k.id) return
-    setTeamaiLoadingId(k.id)
-    try {
-      let models: string[] = []
-      if (k.locked_model) {
-        models = [k.locked_model]
-      } else {
-        try {
-          const res = await playgroundListModels(k.key)
-          models = res.data.data?.map((m: { id: string }) => m.id) || []
-        } catch {
-          // 取模型失败时不带 models 参数跳转
-        }
+  // 由 <a href> 原生触发 teamai://；若 1.5s 内页面未失焦，认为未安装/未注册 TeamAI，弹窗兜底
+  const handleTeamAIClick = (url: string) => {
+    let launched = false
+    const onBlur = () => { launched = true }
+    const onVisibility = () => { if (document.hidden) launched = true }
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
+    setTimeout(() => {
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (!launched) {
+        setTeamaiUrlCopied(false)
+        setTeamaiUrl(url)
       }
-      window.location.href = buildTeamAIUrl(k, models)
-    } finally {
-      setTeamaiLoadingId(null)
-    }
+    }, 1500)
+  }
+
+  const handleCopyTeamAIUrl = () => {
+    if (!teamaiUrl) return
+    navigator.clipboard.writeText(teamaiUrl)
+    setTeamaiUrlCopied(true)
+    setTimeout(() => setTeamaiUrlCopied(false), 2000)
   }
 
   const load = () => {
@@ -342,14 +345,14 @@ export default function APIKeysPage() {
                       >
                         {copied === k.id ? '✓ 已复制' : '复制'}
                       </button>
-                      <button
-                        onClick={() => handleTeamAI(k)}
-                        disabled={teamaiLoadingId === k.id}
-                        className="text-xs text-indigo-500 hover:text-indigo-700 disabled:opacity-50 transition-colors"
+                      <a
+                        href={buildTeamAIUrl(k)}
+                        onClick={() => handleTeamAIClick(buildTeamAIUrl(k))}
+                        className="text-xs text-indigo-500 hover:text-indigo-700 transition-colors whitespace-nowrap"
                         title="配置到 TeamAI"
                       >
-                        {teamaiLoadingId === k.id ? '跳转中...' : 'TeamAI'}
-                      </button>
+                        TeamAI
+                      </a>
                       <button
                         onClick={() => setExpandedId(expandedId === k.id ? null : k.id)}
                         className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
@@ -402,6 +405,40 @@ export default function APIKeysPage() {
           </tbody>
         </table>
       </div>
+
+      {/* TeamAI URL fallback dialog */}
+      {teamaiUrl && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm" onClick={() => setTeamaiUrl(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-[500px] p-6 border border-gray-100" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-gray-900">配置到 TeamAI</h3>
+              <button onClick={() => setTeamaiUrl(null)} className="w-6 h-6 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors text-sm">✕</button>
+            </div>
+            <div className="space-y-4">
+              <p className="text-sm text-gray-600">
+                未检测到 TeamAI 启动。请确认已安装 TeamAI 客户端后重试，或复制以下链接在已安装 TeamAI 的设备上打开：
+              </p>
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 font-mono text-xs text-gray-700 break-all">
+                <code>{teamaiUrl}</code>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setTeamaiUrl(null)}
+                  className="px-4 py-2 text-sm border border-gray-200 rounded-xl hover:bg-gray-50 transition-colors"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={handleCopyTeamAIUrl}
+                  className="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl hover:bg-indigo-700 transition-colors"
+                >
+                  {teamaiUrlCopied ? '✓ 已复制' : '复制 URL'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
