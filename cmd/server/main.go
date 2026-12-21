@@ -366,6 +366,7 @@ func main() {
 	apiExternal.Use(middleware.AuthMiddleware(keyStore))
 	{
 		apiExternal.GET("/quota", statsH.GetMyQuota)
+		apiExternal.GET("/usage/by-ua", statsH.GetUsageByUA)
 	}
 
 	// User API routes (session auth)

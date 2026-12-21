@@ -534,3 +534,40 @@ func (d *DB) GetPublicProviderTopUsers(provider string, month string, limit int)
 	}
 	return result, rows.Err()
 }
+
+// UAUsage is one (user, ua) aggregate row for GetUsageByUA.
+type UAUsage struct {
+	UA           string
+	InputTokens  int64
+	OutputTokens int64
+	CostUSD      float64
+}
+
+// GetUsageByUA aggregates one user's usage_logs in [start, end) grouped by ua.
+// start/end use the "2006-01-02 15:04:05" local-time form, which compares
+// lexicographically against stored created_at values. The query runs on the
+// read pool and honours ctx so a disconnected client stops the scan.
+func (d *DB) GetUsageByUA(ctx context.Context, userID int64, start, end string) ([]*UAUsage, error) {
+	rows, err := d.QueryReadContext(ctx,
+		`SELECT ua, COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cost_usd), 0)
+		 FROM usage_logs
+		 WHERE user_id = ? AND created_at >= ? AND created_at < ?
+		 GROUP BY ua
+		 ORDER BY ua`,
+		userID, start, end,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get usage by ua for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var result []*UAUsage
+	for rows.Next() {
+		u := &UAUsage{}
+		if err := rows.Scan(&u.UA, &u.InputTokens, &u.OutputTokens, &u.CostUSD); err != nil {
+			return nil, err
+		}
+		result = append(result, u)
+	}
+	return result, rows.Err()
+}

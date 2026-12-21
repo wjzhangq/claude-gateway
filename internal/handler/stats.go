@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +26,10 @@ type StatsHandler struct {
 	config   *config.Config
 	keyStore *auth.KeyStore
 }
+
+// heavyQuerySem is a global semaphore with capacity 1 to prevent concurrent
+// heavy queries that could impact other endpoints.
+var heavyQuerySem = make(chan struct{}, 1)
 
 func NewStatsHandler(database *db.DB, cfg *config.Config, keyStore *auth.KeyStore) *StatsHandler {
 	return &StatsHandler{db: database, config: cfg, keyStore: keyStore}
@@ -628,4 +634,177 @@ func (h *StatsHandler) getPublicProviderUsersFromSnapshot(provider, month string
 // UpdateConfig replaces the config reference (used during reload).
 func (h *StatsHandler) UpdateConfig(cfg *config.Config) {
 	h.config = cfg
+}
+
+// parseUsageTime parses a time string in RFC3339 or "2006-01-02 15:04:05" format.
+func parseUsageTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("empty value")
+	}
+
+	// Try RFC3339 first
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+
+	// Try "2006-01-02 15:04:05" format in local timezone
+	return time.ParseInLocation("2006-01-02 15:04:05", s, time.Local)
+}
+
+// GetUsageByUA aggregates usage by ua for multiple itcodes in a time range.
+// It streams CSV chunks, one per user, with a small sleep between users to
+// spread DB load. A global semaphore (heavyQuerySem) allows only one such
+// query at a time; concurrent callers get 429.
+//
+// GET /api/v1/usage/by-ua?itcodes=a,b&start=...&end=...
+func (h *StatsHandler) GetUsageByUA(c *gin.Context) {
+	// Parse and validate itcodes
+	itcodesParam := c.Query("itcodes")
+	if itcodesParam == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "itcodes is required"})
+		return
+	}
+
+	// Split, trim, dedupe
+	seen := make(map[string]bool)
+	var itcodes []string
+	for _, raw := range strings.Split(itcodesParam, ",") {
+		normalized := db.NormalizeItcode(raw)
+		if normalized != "" && !seen[normalized] {
+			seen[normalized] = true
+			itcodes = append(itcodes, normalized)
+		}
+	}
+
+	// Enforce limits
+	if len(itcodes) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no valid itcodes provided"})
+		return
+	}
+	if len(itcodes) > 50 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "max 50 itcodes allowed"})
+		return
+	}
+
+	// Parse time range
+	startTime, err := parseUsageTime(c.Query("start"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid start: " + err.Error()})
+		return
+	}
+	endTime, err := parseUsageTime(c.Query("end"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid end: " + err.Error()})
+		return
+	}
+	if !endTime.After(startTime) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "end must be after start"})
+		return
+	}
+	if endTime.Sub(startTime) > 24*time.Hour {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "time range cannot exceed 24 hours"})
+		return
+	}
+
+	// Only one heavy query at a time across the process.
+	select {
+	case heavyQuerySem <- struct{}{}:
+		defer func() { <-heavyQuerySem }()
+	default:
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "another usage query is running, retry later"})
+		return
+	}
+
+	// Resolve itcodes to user IDs. Unknown itcodes are skipped.
+	type target struct {
+		id     int64
+		itcode string
+	}
+	var targets []target
+	for _, ic := range itcodes {
+		u, err := h.db.GetUserByItcode(ic)
+		if err != nil {
+			logger.Errorf("lookup user %q: %v", ic, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("lookup user %q: %v", ic, err)})
+			return
+		}
+		if u != nil {
+			targets = append(targets, target{id: u.ID, itcode: u.Itcode})
+		}
+	}
+
+	// Stream CSV header
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Transfer-Encoding", "chunked")
+	writer := csv.NewWriter(c.Writer)
+
+	// Write header row
+	if err := writer.Write([]string{"itcode", "ua", "input_tokens", "output_tokens", "cost_usd"}); err != nil {
+		logger.Errorf("write header failed: %v", err)
+		return
+	}
+	writer.Flush()
+	if writer.Error() != nil {
+		logger.Errorf("csv flush error: %v", writer.Error())
+		return
+	}
+
+	// Per-target query with sleep between targets to spread DB load.
+	delay := 50 * time.Millisecond
+	for i, t := range targets {
+		// Per-request context with cancellation
+		reqCtx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+
+		// Query usage by UA for this user
+		usages, err := h.db.GetUsageByUA(reqCtx, t.id, startTime.Format("2006-01-02 15:04:05"), endTime.Format("2006-01-02 15:04:05"))
+		if err != nil {
+			cancel()
+			logger.Errorf("query user %d: %v", t.id, err)
+			// Write error line to CSV instead of JSON after streaming started
+			_ = writer.Write([]string{t.itcode, "", "0", "0", "0"})
+			writer.Flush()
+			return
+		}
+
+		// Write rows for this user
+		for _, u := range usages {
+			row := []string{
+				t.itcode,
+				u.UA,
+				fmt.Sprintf("%d", u.InputTokens),
+				fmt.Sprintf("%d", u.OutputTokens),
+				fmt.Sprintf("%.6f", u.CostUSD),
+			}
+			if err := writer.Write(row); err != nil {
+				cancel()
+				break
+			}
+			writer.Flush()
+			if writer.Error() != nil {
+				cancel()
+				logger.Errorf("csv flush error: %v", writer.Error())
+				return
+			}
+			// Also check context cancellation
+			if reqCtx.Err() != nil {
+				cancel()
+				logger.Errorf("request context cancelled: %v", reqCtx.Err())
+				return
+			}
+		}
+
+		cancel()
+
+		// Sleep between targets (except after the last one)
+		if i < len(targets)-1 {
+			time.Sleep(delay)
+		}
+	}
+
+	// Final flush
+	writer.Flush()
+	if writer.Error() != nil {
+		logger.Errorf("final csv flush error: %v", writer.Error())
+	}
 }
