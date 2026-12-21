@@ -1900,6 +1900,19 @@ func (lb *LoadBalancer) GetBackendNames() []string {
 	return names
 }
 
+// RoutableNames returns backends that can currently be selected.
+func (lb *LoadBalancer) RoutableNames() []string {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
+	names := make([]string, 0, len(lb.backends))
+	for _, b := range lb.backends {
+		if b.effectiveWeight() > 0 {
+			names = append(names, b.Name)
+		}
+	}
+	return names
+}
+
 // BackendMetrics is the per-backend observability snapshot exposed via
 // /admin/api/backends/metrics for diagnosing the state machine and calibrating
 // the budget estimate (US12, FR-028..FR-030). In-memory only; resets on restart.

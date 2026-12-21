@@ -1,14 +1,17 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/wjzhangq/claude-gateway/config"
 	"github.com/wjzhangq/claude-gateway/internal/auth"
 	"github.com/wjzhangq/claude-gateway/internal/logger"
 	"github.com/wjzhangq/claude-gateway/internal/middleware"
@@ -20,6 +23,36 @@ import (
 // targets upstream: a Responses request is converted to an Anthropic Messages
 // body and forwarded to the backend's /v1/messages endpoint.
 const responsesUpstreamPath = "/v1/messages"
+
+// ServeResponses dispatches POST /v1/responses. A whitelist entry with
+// responses:true is forwarded unchanged to an allowed backend. responses:false
+// is rejected. A model that is not on any covered prefix keeps the Anthropic
+// conversion, and only on backends that have no whitelist prefix.
+func (h *Handler) ServeResponses(c *gin.Context, body []byte) {
+	locked := ""
+	if ki, ok := c.Get(middleware.CtxKeyInfo); ok {
+		if info, ok := ki.(*auth.KeyInfo); ok {
+			locked = info.LockedModel
+		}
+	}
+	model, body := h.resolveRequestModel(body, locked)
+	h.mu.RLock()
+	cfg := h.config
+	h.mu.RUnlock()
+	route := cfg.RouteBackends(h.lb.GetBackendNames(), model, true)
+	switch {
+	case route.Convert:
+		if route.Allow != nil {
+			c.Set(ctxBackendAllow, route.Allow)
+		}
+		h.HandleResponses(c, body)
+	case route.Mode == config.RouteDeny:
+		respondResponsesError(c, route.Status, "invalid_request_error", route.Message)
+	default:
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		h.forward(c, "/v1/responses")
+	}
+}
 
 // HandleResponses serves POST /v1/responses (OpenAI Responses API, used by the
 // Codex CLI) on the backend channel. It converts the request to Anthropic
@@ -54,7 +87,7 @@ func (h *Handler) HandleResponses(c *gin.Context, body []byte) {
 		anthReq.Model = info.LockedModel
 	}
 
-	backend := h.lb.Pick()
+	backend := h.pickAllowed(c)
 	if backend == nil {
 		respondResponsesError(c, http.StatusServiceUnavailable, "api_error", "no available backend")
 		return

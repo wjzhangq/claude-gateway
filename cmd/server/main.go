@@ -333,11 +333,11 @@ func main() {
 					}
 				}
 
-				// OpenAI Responses API (/v1/responses, used by Codex): convert to
-				// Anthropic Messages and run on the backend channel. Reuses the
-				// already-read body.
+				// OpenAI Responses API (/v1/responses). A whitelisted model with
+				// responses:true is forwarded as-is; responses:false is rejected.
+				// Models outside the whitelist keep the Anthropic conversion.
 				if strings.HasSuffix(path, "/responses") {
-					proxyH.HandleResponses(c, body)
+					proxyH.ServeResponses(c, body)
 					return
 				}
 

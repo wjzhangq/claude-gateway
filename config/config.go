@@ -47,6 +47,7 @@ type Config struct {
 	BackendDailyMax         float64                      `yaml:"backend_daily_max"`         // max backend spend per user per day in USD (0 = unlimited)
 	UserDailyLimits         []UserDailyLimit             `yaml:"user_daily_limits"`         // per-itcode daily spending overrides
 	BackendDailyLimits      []BackendDailyLimit          `yaml:"backend_daily_limits"`      // per-backend daily cost caps (display only, 0 = unlimited)
+	BackendModelWhitelist   []BackendModelWhitelist      `yaml:"backend_model_whitelist"`   // per-prefix exact model allowlist; empty keeps legacy routing
 	LobsterAutoForward      bool                         `yaml:"lobster_auto_forward"`      // auto-forward lobster (openclaw/hermes) Claude requests to fallback
 	LobsterForwardWhitelist []string                     `yaml:"lobster_forward_whitelist"` // itcodes exempt from lobster forwarding
 	AWS                     AWSConfig                    `yaml:"aws"`
@@ -187,16 +188,16 @@ type IPGeoConfig struct {
 //   - OpenAIURL:     for /v1/chat/completions requests
 //   - AnthropicURL:  for /v1/messages requests
 type PublicProvider struct {
-	Name              string                       `yaml:"name"`
-	OpenAIURL         string                       `yaml:"openai_url"`    // base URL for OpenAI-compatible API
-	AnthropicURL      string                       `yaml:"anthropic_url"` // base URL for Anthropic-compatible API
-	APIKey            string                       `yaml:"api_key"`
-	Enabled           bool                         `yaml:"enabled"`
-	Models            []string                     `yaml:"models"`          // supported model names (exact match)
-	AllowedItcodes    []string                     `yaml:"allowed_itcodes"` // if non-empty, restrict access to these itcodes
-	AllowedModels     []string                     `yaml:"allowed_models"`  // if non-empty, only these models are restricted; others remain open
-	ModelPricing      map[string]ModelPricingEntry `yaml:"model_pricing"`   // model name -> pricing per 1M tokens
-	MonthlyLimitUSD   float64                      `yaml:"monthly_limit_usd"`   // 0 = unlimited; >0 = per-user monthly spending cap in USD
+	Name            string                       `yaml:"name"`
+	OpenAIURL       string                       `yaml:"openai_url"`    // base URL for OpenAI-compatible API
+	AnthropicURL    string                       `yaml:"anthropic_url"` // base URL for Anthropic-compatible API
+	APIKey          string                       `yaml:"api_key"`
+	Enabled         bool                         `yaml:"enabled"`
+	Models          []string                     `yaml:"models"`            // supported model names (exact match)
+	AllowedItcodes  []string                     `yaml:"allowed_itcodes"`   // if non-empty, restrict access to these itcodes
+	AllowedModels   []string                     `yaml:"allowed_models"`    // if non-empty, only these models are restricted; others remain open
+	ModelPricing    map[string]ModelPricingEntry `yaml:"model_pricing"`     // model name -> pricing per 1M tokens
+	MonthlyLimitUSD float64                      `yaml:"monthly_limit_usd"` // 0 = unlimited; >0 = per-user monthly spending cap in USD
 }
 
 // AttributionLeader is one selectable 负责人 (attribution group leader) for the
@@ -237,6 +238,48 @@ type AuthConfig struct {
 	AdminItcode   string        `yaml:"admin_itcode"`
 	SendCodeURL   string        `yaml:"send_code_url"`
 	InviteCode    string        `yaml:"invite_code"`
+}
+
+// BackendModelRule is one exact model a backend prefix is allowed to serve.
+// Responses reports whether that model is served natively on /v1/responses.
+// When false, a /v1/responses request for the model is rejected.
+type BackendModelRule struct {
+	Name      string `yaml:"name"`
+	Responses bool   `yaml:"responses"`
+}
+
+// BackendModelWhitelist is the model allowlist for every backend whose name
+// begins with Prefix. The longest matching prefix wins, same as
+// LookupBackendDailyLimit. A backend whose name matches no prefix keeps the
+// legacy behavior: any model is forwarded, and /v1/responses is converted to
+// Anthropic Messages.
+type BackendModelWhitelist struct {
+	Prefix string             `yaml:"prefix"`
+	Models []BackendModelRule `yaml:"models"`
+}
+
+// RouteMode is the routing decision for one request model.
+type RouteMode int
+
+const (
+	// RouteOpen means the whitelist does not constrain this request.
+	RouteOpen RouteMode = iota
+	// RouteAllow means the request may be forwarded only to Allow.
+	RouteAllow
+	// RouteDeny means the request must be rejected with Status and Message.
+	RouteDeny
+)
+
+// BackendRoute is the whitelist decision for a set of backend names.
+// Allow is the set of backend names that may serve the request. Convert is
+// set only for /v1/responses requests that should keep the Anthropic adapter
+// (no whitelist, or a backend that is not covered by any prefix).
+type BackendRoute struct {
+	Mode    RouteMode
+	Allow   map[string]bool
+	Status  int
+	Message string
+	Convert bool
 }
 
 // BackendAPI represents a single upstream Claude API endpoint.
@@ -532,6 +575,139 @@ func (c *Config) LookupBackendDailyLimit(name string) float64 {
 		return bestPrefixUSD
 	}
 	return 0
+}
+
+// whitelistFor returns the longest-prefix model allowlist that covers
+// backendName, or nil when the backend is not covered by any prefix.
+func (c *Config) whitelistFor(backendName string) *BackendModelWhitelist {
+	if c == nil {
+		return nil
+	}
+	var best *BackendModelWhitelist
+	bestLen := -1
+	for i := range c.BackendModelWhitelist {
+		p := &c.BackendModelWhitelist[i]
+		if p.Prefix != "" && strings.HasPrefix(backendName, p.Prefix) && len(p.Prefix) > bestLen {
+			best = p
+			bestLen = len(p.Prefix)
+		}
+	}
+	return best
+}
+
+func (p *BackendModelWhitelist) findModel(model string) (BackendModelRule, bool) {
+	if p == nil {
+		return BackendModelRule{}, false
+	}
+	for _, m := range p.Models {
+		if m.Name == model {
+			return m, true
+		}
+	}
+	return BackendModelRule{}, false
+}
+
+// RouteBackends decides which of names may serve model.
+// responsesEndpoint selects the /v1/responses rules: responses:true is a
+// native forward, responses:false is a deny, and a model that is not listed
+// on any covered backend falls through to Convert on uncovered backends.
+// An empty whitelist, a nil config, or an empty model leaves routing open.
+func (c *Config) RouteBackends(names []string, model string, responsesEndpoint bool) BackendRoute {
+	if c == nil || len(c.BackendModelWhitelist) == 0 || model == "" {
+		if responsesEndpoint {
+			return BackendRoute{Mode: RouteOpen, Convert: true}
+		}
+		return BackendRoute{Mode: RouteOpen}
+	}
+
+	var legacy, allowed, native []string
+	listed := false
+	for _, name := range names {
+		policy := c.whitelistFor(name)
+		if policy == nil {
+			legacy = append(legacy, name)
+			continue
+		}
+		entry, ok := policy.findModel(model)
+		if !ok {
+			continue
+		}
+		listed = true
+		allowed = append(allowed, name)
+		if entry.Responses {
+			native = append(native, name)
+		}
+	}
+
+	if !responsesEndpoint {
+		out := append(append([]string{}, allowed...), legacy...)
+		if len(out) == 0 {
+			return BackendRoute{
+				Mode:    RouteDeny,
+				Status:  404,
+				Message: "model is not available on the backend channel",
+			}
+		}
+		return BackendRoute{Mode: RouteAllow, Allow: nameSet(out)}
+	}
+
+	if len(native) > 0 {
+		return BackendRoute{Mode: RouteAllow, Allow: nameSet(native)}
+	}
+	if listed {
+		return BackendRoute{
+			Mode:    RouteDeny,
+			Status:  400,
+			Message: "model does not support the responses API",
+		}
+	}
+	if len(legacy) > 0 {
+		return BackendRoute{Mode: RouteAllow, Allow: nameSet(legacy), Convert: true}
+	}
+	return BackendRoute{
+		Mode:    RouteDeny,
+		Status:  404,
+		Message: "model is not available on the backend channel",
+	}
+}
+
+// AdvertisedModels returns the deduplicated model ids from every whitelist
+// prefix that covers at least one of routableNames. Order follows the config:
+// the first covering prefix contributes its models first.
+func (c *Config) AdvertisedModels(routableNames []string) []string {
+	if c == nil || len(c.BackendModelWhitelist) == 0 {
+		return nil
+	}
+	seenPolicy := make(map[*BackendModelWhitelist]bool)
+	var policies []*BackendModelWhitelist
+	for _, name := range routableNames {
+		p := c.whitelistFor(name)
+		if p == nil || seenPolicy[p] {
+			continue
+		}
+		seenPolicy[p] = true
+		policies = append(policies, p)
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	for _, p := range policies {
+		for _, m := range p.Models {
+			if m.Name == "" || seen[m.Name] {
+				continue
+			}
+			seen[m.Name] = true
+			ids = append(ids, m.Name)
+		}
+	}
+	return ids
+}
+
+func nameSet(names []string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
 }
 
 // LookupAttributionLeader returns the configured AttributionLeader with the given

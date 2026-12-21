@@ -214,6 +214,120 @@ func parseUA(userAgent string, isOpenClaw, isHermes bool) string {
 	return strings.ToLower(ua)
 }
 
+// ctxBackendAllow restricts backend selection and failover to these names.
+// A nil value means every routable backend is eligible.
+const ctxBackendAllow = "backend_allow"
+
+func allowFrom(c *gin.Context) map[string]bool {
+	if c == nil {
+		return nil
+	}
+	v, ok := c.Get(ctxBackendAllow)
+	if !ok || v == nil {
+		return nil
+	}
+	allow, _ := v.(map[string]bool)
+	return allow
+}
+
+// excludeExcept builds the PickExcluding set: everything outside allow, plus extra.
+// A nil allow returns a copy of extra and does not constrain the fleet.
+func excludeExcept(all []string, allow, extra map[string]bool) map[string]bool {
+	ex := make(map[string]bool, len(all)+len(extra))
+	for name, skip := range extra {
+		if skip {
+			ex[name] = true
+		}
+	}
+	if allow == nil {
+		return ex
+	}
+	for _, name := range all {
+		if !allow[name] {
+			ex[name] = true
+		}
+	}
+	return ex
+}
+
+func (h *Handler) pickAllowed(c *gin.Context) *Backend {
+	allow := allowFrom(c)
+	if allow == nil {
+		return h.lb.Pick()
+	}
+	if len(allow) == 0 {
+		return nil
+	}
+	return h.lb.PickExcluding(excludeExcept(h.lb.GetBackendNames(), allow, nil))
+}
+
+func (h *Handler) routeFor(model, upstreamPath string) config.BackendRoute {
+	h.mu.RLock()
+	cfg := h.config
+	h.mu.RUnlock()
+	return cfg.RouteBackends(h.lb.GetBackendNames(), model, strings.HasSuffix(upstreamPath, "/responses"))
+}
+
+// resolveRequestModel applies the key lock, strips a trailing "-thinking"
+// pseudo-variant, then applies the first matching model_replacements pattern.
+// The returned body carries the same model the router will authorize.
+func (h *Handler) resolveRequestModel(body []byte, locked string) (string, []byte) {
+	reqModel := gjson.GetBytes(body, "model").String()
+	if locked != "" && locked != reqModel {
+		body = ReplaceModelInBody(body, reqModel, locked)
+		reqModel = locked
+	}
+	if base, ok := stripThinkingSuffix(reqModel); ok {
+		body = ReplaceModelInBody(body, reqModel, base)
+		logger.Infof("thinking variant mapped to base model: %s -> %s", reqModel, base)
+		reqModel = base
+	}
+	h.mu.RLock()
+	replacements := h.modelReplacements
+	h.mu.RUnlock()
+	for pattern, replacement := range replacements {
+		if pattern != "" && strings.Contains(reqModel, pattern) {
+			body = ReplaceModelInBody(body, reqModel, replacement)
+			reqModel = replacement
+			break
+		}
+	}
+	return reqModel, body
+}
+
+// prepareBackend picks a backend allowed to serve model on upstreamPath.
+// stop is true when the response has already been written.
+func (h *Handler) prepareBackend(c *gin.Context, model, upstreamPath string) (*Backend, bool) {
+	route := h.routeFor(model, upstreamPath)
+	if route.Mode == config.RouteDeny {
+		h.writeRouteError(c, upstreamPath, route.Status, route.Message)
+		return nil, true
+	}
+	if route.Mode == config.RouteAllow {
+		c.Set(ctxBackendAllow, route.Allow)
+	}
+	backend := h.pickAllowed(c)
+	if backend == nil {
+		status := http.StatusServiceUnavailable
+		msg := "no available backend"
+		if route.Mode == config.RouteAllow {
+			status = http.StatusNotFound
+			msg = "no available backend for model"
+		}
+		h.writeRouteError(c, upstreamPath, status, msg)
+		return nil, true
+	}
+	return backend, false
+}
+
+func (h *Handler) writeRouteError(c *gin.Context, upstreamPath string, status int, msg string) {
+	if strings.HasSuffix(upstreamPath, "/responses") {
+		respondResponsesError(c, status, "invalid_request_error", msg)
+		return
+	}
+	c.JSON(status, gin.H{"error": msg})
+}
+
 // forward is the shared proxy logic for both OpenAI and Anthropic style endpoints.
 func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 	// Fast-path: /v1/messages/count_tokens is answered locally with a token
@@ -224,12 +338,6 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 	// it here removes that class entirely.
 	if strings.HasSuffix(upstreamPath, "/count_tokens") {
 		h.handleCountTokens(c)
-		return
-	}
-
-	backend := h.lb.Pick()
-	if backend == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no available backend"})
 		return
 	}
 
@@ -302,7 +410,7 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 				}(), reqModel)
 
 				start := time.Now()
-				resp, fbModel, fwdErr := h.doRequestWithDowngrade(c, backend, upstreamPath, body, reqModel, isOpenClaw, isHermes)
+				resp, fbModel, fwdErr := h.doRequestWithDowngrade(c, nil, upstreamPath, body, reqModel, isOpenClaw, isHermes)
 				if fwdErr != nil || resp == nil {
 					c.JSON(http.StatusBadGateway, gin.H{"error": "fallback request failed"})
 					return
@@ -317,11 +425,15 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 				c.Header("X-Gateway-Model", fbModel)
 				c.Status(resp.StatusCode)
 
+				usageBackend := "fallback"
+				if picked := h.lb.Pick(); picked != nil {
+					usageBackend = picked.Name
+				}
 				isStream := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
 				if isStream {
-					h.streamResponse(c, resp, backend.Name, fbModel, keyInfo, keyStr, resp.StatusCode, start, isOpenClaw, isHermes, true, body)
+					h.streamResponse(c, resp, usageBackend, fbModel, keyInfo, keyStr, resp.StatusCode, start, isOpenClaw, isHermes, true, body)
 				} else {
-					h.bufferResponse(c, resp, backend.Name, fbModel, keyInfo, keyStr, resp.StatusCode, start, isOpenClaw, isHermes, true, body)
+					h.bufferResponse(c, resp, usageBackend, fbModel, keyInfo, keyStr, resp.StatusCode, start, isOpenClaw, isHermes, true, body)
 				}
 				return
 			}
@@ -380,34 +492,18 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 		}
 	}
 
-	// Apply locked model override: if the key has a locked model set, force it
-	if info, ok := keyInfo.(*auth.KeyInfo); ok && info.LockedModel != "" {
-		body = ReplaceModelInBody(body, reqModel, info.LockedModel)
-		reqModel = info.LockedModel
+	// Resolve the model that will actually be forwarded (locked model, the
+	// "-thinking" pseudo-variant, then model_replacements) before choosing a
+	// backend, so the whitelist sees the same name the upstream will.
+	locked := ""
+	if info, ok := keyInfo.(*auth.KeyInfo); ok {
+		locked = info.LockedModel
 	}
+	reqModel, body = h.resolveRequestModel(body, locked)
 
-	// Normalize "-thinking" model variants to their base model. Upstream
-	// distributors register the base model (e.g. claude-sonnet-4-5-20250929) but
-	// not the "-thinking" pseudo-variant claude-cli sends, so the variant returns
-	// "No available channel for model ...-thinking" (503). Stripping the suffix
-	// here routes to the real channel; the request's own "thinking" body field is
-	// left untouched, so extended thinking still works when the model supports it.
-	if base, ok := stripThinkingSuffix(reqModel); ok {
-		body = ReplaceModelInBody(body, reqModel, base)
-		logger.Infof("thinking variant mapped to base model: %s -> %s", reqModel, base)
-		reqModel = base
-	}
-
-	// Apply model replacements: if request model contains a configured pattern, replace it
-	h.mu.RLock()
-	replacements := h.modelReplacements
-	h.mu.RUnlock()
-	for pattern, replacement := range replacements {
-		if strings.Contains(reqModel, pattern) {
-			body = ReplaceModelInBody(body, reqModel, replacement)
-			reqModel = replacement
-			break
-		}
+	backend, stop := h.prepareBackend(c, reqModel, upstreamPath)
+	if stop {
+		return
 	}
 
 	// Inject stream_options for OpenAI endpoints
@@ -713,7 +809,7 @@ func (h *Handler) doRequestWithFailover(c *gin.Context, backend *Backend, upstre
 			return backend, resp, nil, false
 		}
 		resp.Body.Close()
-		next, stop := h.nextSwitchBackend(tried, &failovers, chainDeadline, kind)
+		next, stop := h.nextSwitchBackend(c, tried, &failovers, chainDeadline, kind)
 		if stop {
 			if kind == switchBalance {
 				h.lb.enterBalanceRest(backend)
@@ -733,9 +829,13 @@ func (h *Handler) doRequestWithFailover(c *gin.Context, backend *Backend, upstre
 // must return the current response. A quota cascade fast-fails only a confirmed
 // 429 balance failure. A balance 403 gets one retry and is not cascade-blocked,
 // so the caller still leaves the dead account.
-func (h *Handler) nextSwitchBackend(tried map[string]bool, failovers *int, deadline time.Time, kind switchKind) (next *Backend, stop bool) {
+func (h *Handler) nextSwitchBackend(c *gin.Context, tried map[string]bool, failovers *int, deadline time.Time, kind switchKind) (next *Backend, stop bool) {
 	*failovers++
-	next = h.lb.PickExcluding(tried)
+	exclude := tried
+	if allow := allowFrom(c); allow != nil {
+		exclude = excludeExcept(h.lb.GetBackendNames(), allow, tried)
+	}
+	next = h.lb.PickExcluding(exclude)
 	limit := maxQuotaFailovers
 	if kind == switchBalance {
 		limit = maxBalanceFailovers
@@ -1531,9 +1631,19 @@ func (h *Handler) Messages(c *gin.Context) {
 	h.forward(c, "/v1/messages")
 }
 
-// Models handles GET /v1/models — fetches from upstream backend, filters to Claude models only,
-// then appends public models (via extra_models context).
+// Models handles GET /v1/models. When a backend model whitelist is configured,
+// the response is the union of those lists for prefixes that currently have a
+// routable backend. Otherwise it fetches from an upstream backend and keeps
+// only Claude models. Public models are appended from the extra_models context.
 func (h *Handler) Models(c *gin.Context) {
+	h.mu.RLock()
+	cfg := h.config
+	h.mu.RUnlock()
+	if cfg != nil && len(cfg.BackendModelWhitelist) > 0 {
+		h.modelsFromWhitelist(c, cfg)
+		return
+	}
+
 	backend := h.lb.Pick()
 	if backend == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no available backend"})
@@ -1584,6 +1694,22 @@ func (h *Handler) Models(c *gin.Context) {
 		}
 	}
 
+	c.JSON(http.StatusOK, gin.H{"object": "list", "data": filtered})
+}
+
+// modelsFromWhitelist writes the configured model ids for prefixes that have
+// a routable backend, then appends public models from the request context.
+func (h *Handler) modelsFromWhitelist(c *gin.Context, cfg *config.Config) {
+	ids := cfg.AdvertisedModels(h.lb.RoutableNames())
+	filtered := make([]gin.H, 0, len(ids))
+	for _, id := range ids {
+		filtered = append(filtered, gin.H{"id": id, "object": "model"})
+	}
+	if extra, ok := c.Get("extra_models"); ok {
+		if extraModels, ok := extra.([]gin.H); ok {
+			filtered = append(filtered, extraModels...)
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"object": "list", "data": filtered})
 }
 
