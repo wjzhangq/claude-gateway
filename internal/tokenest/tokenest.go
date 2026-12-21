@@ -87,13 +87,49 @@ type reqMessage struct {
 
 type chatRequest struct {
 	System   json.RawMessage `json:"system"` // Anthropic only; string or []part
+	Input    json.RawMessage `json:"input"`  // OpenAI Responses: string or []input item
 	Messages []reqMessage    `json:"messages"`
 }
 
+type responsesInputItem struct {
+	Content json.RawMessage `json:"content"`
+}
+
+// appendResponsesInput extracts text from the Responses API "input" field,
+// which is either a string or an array of input items ({role, content}) /
+// direct content parts.
+func appendResponsesInput(b *strings.Builder, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if s != "" {
+			b.WriteString(s)
+			b.WriteByte('\n')
+		}
+		return
+	}
+	var items []responsesInputItem
+	if json.Unmarshal(raw, &items) == nil {
+		sawContent := false
+		for i := range items {
+			if len(items[i].Content) > 0 {
+				sawContent = true
+				appendContent(b, items[i].Content)
+			}
+		}
+		if sawContent {
+			return
+		}
+	}
+	appendContent(b, raw)
+}
+
 // ExtractRequestText pulls all human-readable text from an OpenAI
-// (/v1/chat/completions) or Anthropic (/v1/messages) request body. Returns ""
-// on parse failure, which the caller treats as 0 tokens. Unknown fields are
-// ignored by encoding/json.
+// (/v1/chat/completions), Anthropic (/v1/messages), or OpenAI Responses
+// (/v1/responses) request body. Returns "" on parse failure, which the caller
+// treats as 0 tokens. Unknown fields are ignored by encoding/json.
 func ExtractRequestText(body []byte) string {
 	var req chatRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -101,6 +137,7 @@ func ExtractRequestText(body []byte) string {
 	}
 	var b strings.Builder
 	appendContent(&b, req.System)
+	appendResponsesInput(&b, req.Input)
 	for i := range req.Messages {
 		appendContent(&b, req.Messages[i].Content)
 	}
@@ -133,20 +170,22 @@ func appendContent(b *strings.Builder, raw json.RawMessage) {
 }
 
 // streamDelta matches a single streaming SSE data payload. OpenAI nests the
-// delta under choices[].delta.content; Anthropic puts it at the top level under
-// a content_block_delta event. The two live on distinct JSON paths, so one
-// struct covers both without collision.
+// delta under choices[].delta.content; Anthropic puts an object at the top
+// level under a content_block_delta event; OpenAI Responses puts a string at
+// the top level under response.output_text.delta.
 type streamDelta struct {
 	Choices []struct { // OpenAI streaming
 		Delta struct {
 			Content string `json:"content"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Type  string `json:"type"` // Anthropic streaming event type
-	Delta struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"delta"`
+	Type  string          `json:"type"`  // Anthropic / Responses event type
+	Delta json.RawMessage `json:"delta"` // Anthropic: {type,text}; Responses: string
+}
+
+type anthropicTextDelta struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // ExtractDeltaText returns the incremental output text from one SSE data
@@ -157,8 +196,17 @@ func ExtractDeltaText(payload []byte) string {
 	if err := json.Unmarshal(payload, &d); err != nil {
 		return ""
 	}
-	if d.Type == "content_block_delta" && d.Delta.Type == "text_delta" && d.Delta.Text != "" {
-		return d.Delta.Text
+	switch d.Type {
+	case "content_block_delta":
+		var a anthropicTextDelta
+		if json.Unmarshal(d.Delta, &a) == nil && a.Type == "text_delta" && a.Text != "" {
+			return a.Text
+		}
+	case "response.output_text.delta":
+		var s string
+		if json.Unmarshal(d.Delta, &s) == nil {
+			return s
+		}
 	}
 	if len(d.Choices) > 0 && d.Choices[0].Delta.Content != "" {
 		return d.Choices[0].Delta.Content

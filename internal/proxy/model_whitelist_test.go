@@ -126,14 +126,17 @@ func TestForward_UnknownModelIs404(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), `"type":"error"`) || !strings.Contains(w.Body.String(), `"message"`) {
+		t.Fatalf("body = %s, want structured error", w.Body.String())
+	}
 }
 
 func TestServeResponses_Flag(t *testing.T) {
-	var path string
+	var path atomic.Value
 	var hits atomic.Int32
 	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		path = r.URL.Path
+		path.Store(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"resp","output":[]}`)
 	}))
@@ -157,8 +160,66 @@ func TestServeResponses_Flag(t *testing.T) {
 	if native.Code != http.StatusOK {
 		t.Fatalf("responses true status = %d body = %s", native.Code, native.Body.String())
 	}
-	if path != "/v1/responses" || hits.Load() != 1 {
-		t.Fatalf("path=%s hits=%d", path, hits.Load())
+	gotPath, _ := path.Load().(string)
+	if gotPath != "/v1/responses" || hits.Load() != 1 {
+		t.Fatalf("path=%s hits=%d", gotPath, hits.Load())
+	}
+}
+
+// TestServeResponses_NativeResolvesModelOnce guards against resolving the
+// model twice on the native responses path: model_replacements runs once, so
+// a second pass must not chain "foo" -> "bar" -> "baz".
+func TestServeResponses_NativeResolvesModelOnce(t *testing.T) {
+	var gotBody atomic.Value
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody.Store(string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp","output":[]}`)
+	}))
+	defer ds.Close()
+
+	lb := &LoadBalancer{nowFn: time.Now, rng: rand.New(rand.NewSource(1))}
+	be := lb.newBackend(config.BackendAPI{Name: "dasheng-01", URL: ds.URL, APIKey: "k", Weight: 1, Enabled: true})
+	lb.backends = []*Backend{be}
+	lb.updateCapacities()
+	cfg := &config.Config{
+		BackendModelWhitelist: []config.BackendModelWhitelist{{
+			Prefix: "dasheng",
+			Models: []config.BackendModelRule{{Name: "bar", Responses: true}},
+		}},
+	}
+	h := NewHandler(lb, nil, nil, cfg, map[string]string{"foo": "bar", "bar": "baz"})
+
+	w := postJSON(h, "/v1/responses", `{"model":"foo","input":"hi"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	got, _ := gotBody.Load().(string)
+	if !strings.Contains(got, `"model":"bar"`) || strings.Contains(got, "baz") {
+		t.Fatalf("forwarded body = %s, want single replacement to bar", got)
+	}
+}
+
+// TestServeResponses_AllowedModelNoBackendIs404 checks that the conversion
+// path reports 404 (not a retryable 503) when the whitelist restricts the
+// request to backends that are currently unroutable.
+func TestServeResponses_AllowedModelNoBackendIs404(t *testing.T) {
+	cfg := &config.Config{
+		BackendModelWhitelist: []config.BackendModelWhitelist{{
+			Prefix: "dasheng",
+			Models: []config.BackendModelRule{{Name: "claude-sonnet-5-5", Responses: false}},
+		}},
+	}
+	h, lx, _ := whitelistHandler("http://lx", "http://ds", cfg)
+	lx.state.Store(stateIsolated)
+
+	w := postJSON(h, "/v1/responses", `{"model":"claude-unlisted","input":"hi"}`)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d body = %s, want 404", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"invalid_request_error"`) {
+		t.Fatalf("body = %s, want invalid_request_error", w.Body.String())
 	}
 }
 

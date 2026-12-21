@@ -4,8 +4,8 @@ import "testing"
 
 func TestParseTokens(t *testing.T) {
 	cases := []struct {
-		name                          string
-		payload                       string
+		name                           string
+		payload                        string
 		in, out, cacheRead, cacheWrite int
 	}{
 		{
@@ -37,6 +37,16 @@ func TestParseTokens(t *testing.T) {
 			name:    "no usage (content delta)",
 			payload: `{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}`,
 			in:      0, out: 0, cacheRead: 0, cacheWrite: 0,
+		},
+		{
+			name:    "responses body with cached input details",
+			payload: `{"object":"response","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":40},"output_tokens":50}}`,
+			in:      60, out: 50, cacheRead: 40, cacheWrite: 0,
+		},
+		{
+			name:    "responses stream response.completed event",
+			payload: `{"type":"response.completed","response":{"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":20},"output_tokens":35}}}`,
+			in:      100, out: 35, cacheRead: 20, cacheWrite: 0,
 		},
 		{
 			name:    "invalid json",
@@ -83,6 +93,27 @@ func TestAccumulatorAnthropicSequence(t *testing.T) {
 	}
 	if acc.CacheWrite != 1200 {
 		t.Errorf("CacheWrite: got %d, want 1200", acc.CacheWrite)
+	}
+}
+
+// TestAccumulatorResponsesSequence replays a real OpenAI Responses SSE stream:
+// text deltas carry no usage, and the final response.completed event nests
+// usage under "response".
+func TestAccumulatorResponsesSequence(t *testing.T) {
+	events := []string{
+		`{"type":"response.output_text.delta","delta":"Hello"}`,
+		`{"type":"response.output_text.delta","delta":" world"}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":20},"output_tokens":35}}}`,
+	}
+	var acc Accumulator
+	for _, e := range events {
+		acc.Add(ParseTokens([]byte(e)))
+	}
+	if !acc.SawUsage {
+		t.Fatal("SawUsage should be true")
+	}
+	if acc.Input != 100 || acc.Output != 35 || acc.CacheRead != 20 {
+		t.Errorf("got (%d,%d,%d), want (100,35,20)", acc.Input, acc.Output, acc.CacheRead)
 	}
 }
 

@@ -151,27 +151,40 @@ func TestConfigFileWhitelistMatchesDasheng(t *testing.T) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.BackendModelWhitelist) != 2 {
-		t.Fatalf("prefixes = %d", len(cfg.BackendModelWhitelist))
+	byPrefix := map[string]BackendModelWhitelist{}
+	for _, w := range cfg.BackendModelWhitelist {
+		byPrefix[w.Prefix] = w
 	}
-	ds := cfg.BackendModelWhitelist[0]
-	lx := cfg.BackendModelWhitelist[1]
-	if ds.Prefix != "dasheng" || lx.Prefix != "lianxiang" {
-		t.Fatalf("prefixes = %s %s", ds.Prefix, lx.Prefix)
+	ds, ok := byPrefix["dasheng"]
+	if !ok || len(ds.Models) == 0 {
+		t.Fatalf("dasheng whitelist missing or empty: %+v", ds)
 	}
-	if len(ds.Models) != 17 || len(lx.Models) != 17 {
+	lx, ok := byPrefix["lianxiang"]
+	if !ok {
+		t.Fatal("lianxiang whitelist missing")
+	}
+	if len(lx.Models) != len(ds.Models) {
 		t.Fatalf("model counts dasheng=%d lianxiang=%d", len(ds.Models), len(lx.Models))
 	}
 	gptTrue := map[string]bool{
 		"gpt-6.1-sol": true, "gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.3-astra": true,
 	}
+	listed := map[string]bool{}
 	for i, m := range ds.Models {
+		listed[m.Name] = true
 		if lx.Models[i].Name != m.Name || lx.Models[i].Responses != m.Responses {
 			t.Fatalf("lianxiang[%d] = %+v, dasheng = %+v", i, lx.Models[i], m)
 		}
 		want := gptTrue[m.Name]
 		if m.Responses != want {
 			t.Fatalf("%s responses = %v, want %v", m.Name, m.Responses, want)
+		}
+	}
+	// model_replacements runs before the whitelist check, so every target it
+	// can produce must be listed or those models become unreachable.
+	for pattern, target := range cfg.ModelReplacements {
+		if !listed[target] {
+			t.Fatalf("model_replacements %q -> %q is not in the whitelist", pattern, target)
 		}
 	}
 }

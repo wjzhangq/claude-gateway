@@ -16,6 +16,11 @@ import (
 //   - Anthropic: usage.input_tokens / output_tokens, including the nested
 //     message.usage of message_start events, plus
 //     cache_creation_input_tokens / cache_read_input_tokens.
+//   - OpenAI Responses: top-level usage of a non-streaming body and the
+//     response.usage of a response.completed SSE event. Responses input_tokens
+//     includes cached tokens, so input_tokens_details.cached_tokens is moved
+//     from input into cacheRead to match the Anthropic accounting the rest of
+//     the gateway prices against.
 //
 // Fields absent from the payload come back as 0. Within an SSE stream 0
 // means "not reported in this event", not "zero tokens" — callers must merge
@@ -23,6 +28,9 @@ import (
 // Anthropic's message_delta reports only output_tokens and would clobber the
 // input_tokens seen in message_start.
 func ParseTokens(data []byte) (input, output, cacheRead, cacheWrite int) {
+	type usageDetails struct {
+		CachedTokens int `json:"cached_tokens"`
+	}
 	var r struct {
 		Usage struct {
 			// OpenAI format
@@ -33,6 +41,8 @@ func ParseTokens(data []byte) (input, output, cacheRead, cacheWrite int) {
 			OutputTokens             int `json:"output_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			// OpenAI Responses format
+			InputTokensDetails usageDetails `json:"input_tokens_details"`
 		} `json:"usage"`
 		// message_start nests usage under "message"
 		Message struct {
@@ -43,13 +53,25 @@ func ParseTokens(data []byte) (input, output, cacheRead, cacheWrite int) {
 				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 		} `json:"message"`
+		// response.completed rotates usage under "response"
+		Response struct {
+			Usage struct {
+				InputTokens        int          `json:"input_tokens"`
+				OutputTokens       int          `json:"output_tokens"`
+				InputTokensDetails usageDetails `json:"input_tokens_details"`
+			} `json:"usage"`
+		} `json:"response"`
 	}
 	if err := json.Unmarshal(data, &r); err != nil {
 		return
 	}
-	input = r.Usage.PromptTokens + r.Usage.InputTokens + r.Message.Usage.InputTokens
-	output = r.Usage.CompletionTokens + r.Usage.OutputTokens + r.Message.Usage.OutputTokens
-	cacheRead = r.Usage.CacheReadInputTokens + r.Message.Usage.CacheReadInputTokens
+	cached := r.Usage.InputTokensDetails.CachedTokens + r.Response.Usage.InputTokensDetails.CachedTokens
+	input = r.Usage.PromptTokens + r.Usage.InputTokens + r.Message.Usage.InputTokens + r.Response.Usage.InputTokens - cached
+	if input < 0 {
+		input = 0
+	}
+	output = r.Usage.CompletionTokens + r.Usage.OutputTokens + r.Message.Usage.OutputTokens + r.Response.Usage.OutputTokens
+	cacheRead = r.Usage.CacheReadInputTokens + r.Message.Usage.CacheReadInputTokens + cached
 	cacheWrite = r.Usage.CacheCreationInputTokens + r.Message.Usage.CacheCreationInputTokens
 	return
 }

@@ -218,6 +218,22 @@ func parseUA(userAgent string, isOpenClaw, isHermes bool) string {
 // A nil value means every routable backend is eligible.
 const ctxBackendAllow = "backend_allow"
 
+// ctxModelResolved marks a request whose model has already been resolved by
+// resolveRequestModel, so forward does not apply replacements a second time.
+const ctxModelResolved = "model_resolved"
+
+func modelResolved(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(ctxModelResolved)
+	if !ok {
+		return false
+	}
+	resolved, _ := v.(bool)
+	return resolved
+}
+
 func allowFrom(c *gin.Context) map[string]bool {
 	if c == nil {
 		return nil
@@ -325,7 +341,17 @@ func (h *Handler) writeRouteError(c *gin.Context, upstreamPath string, status in
 		respondResponsesError(c, status, "invalid_request_error", msg)
 		return
 	}
-	c.JSON(status, gin.H{"error": msg})
+	errType := "invalid_request_error"
+	switch status {
+	case http.StatusNotFound:
+		errType = "not_found_error"
+	case http.StatusServiceUnavailable, http.StatusBadGateway:
+		errType = "api_error"
+	}
+	c.JSON(status, gin.H{
+		"type":  "error",
+		"error": gin.H{"type": errType, "message": msg},
+	})
 }
 
 // forward is the shared proxy logic for both OpenAI and Anthropic style endpoints.
@@ -425,10 +451,9 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 				c.Header("X-Gateway-Model", fbModel)
 				c.Status(resp.StatusCode)
 
+				// The fallback request goes to a public provider, not a backend,
+				// so label it directly rather than consuming a load-balancer pick.
 				usageBackend := "fallback"
-				if picked := h.lb.Pick(); picked != nil {
-					usageBackend = picked.Name
-				}
 				isStream := strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
 				if isStream {
 					h.streamResponse(c, resp, usageBackend, fbModel, keyInfo, keyStr, resp.StatusCode, start, isOpenClaw, isHermes, true, body)
@@ -495,11 +520,13 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 	// Resolve the model that will actually be forwarded (locked model, the
 	// "-thinking" pseudo-variant, then model_replacements) before choosing a
 	// backend, so the whitelist sees the same name the upstream will.
-	locked := ""
-	if info, ok := keyInfo.(*auth.KeyInfo); ok {
-		locked = info.LockedModel
+	if !modelResolved(c) {
+		locked := ""
+		if info, ok := keyInfo.(*auth.KeyInfo); ok {
+			locked = info.LockedModel
+		}
+		reqModel, body = h.resolveRequestModel(body, locked)
 	}
-	reqModel, body = h.resolveRequestModel(body, locked)
 
 	backend, stop := h.prepareBackend(c, reqModel, upstreamPath)
 	if stop {

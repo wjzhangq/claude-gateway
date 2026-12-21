@@ -80,6 +80,32 @@ func TestExtractDeltaTextOpenAI(t *testing.T) {
 	}
 }
 
+func TestExtractDeltaTextResponses(t *testing.T) {
+	if got := ExtractDeltaText([]byte(`{"type":"response.output_text.delta","delta":"token"}`)); got != "token" {
+		t.Fatalf("responses delta: got %q want token", got)
+	}
+	for _, p := range []string{
+		`{"type":"response.created","response":{}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{}}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":1}}}`,
+	} {
+		if got := ExtractDeltaText([]byte(p)); got != "" {
+			t.Fatalf("non-text responses event %s should be empty, got %q", p, got)
+		}
+	}
+}
+
+func TestExtractRequestTextResponses(t *testing.T) {
+	str := ExtractRequestText([]byte(`{"model":"gpt-6.3-astra","input":"hello from responses"}`))
+	if !contains(str, "hello from responses") {
+		t.Fatalf("responses string input not extracted: %q", str)
+	}
+	arr := ExtractRequestText([]byte(`{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"array input"}]}]}`))
+	if !contains(arr, "array input") {
+		t.Fatalf("responses array input not extracted: %q", arr)
+	}
+}
+
 func TestExtractDeltaTextAnthropic(t *testing.T) {
 	if got := ExtractDeltaText([]byte(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"piece"}}`)); got != "piece" {
 		t.Fatalf("anthropic delta: got %q want piece", got)

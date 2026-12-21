@@ -49,6 +49,7 @@ func (h *Handler) ServeResponses(c *gin.Context, body []byte) {
 	case route.Mode == config.RouteDeny:
 		respondResponsesError(c, route.Status, "invalid_request_error", route.Message)
 	default:
+		c.Set(ctxModelResolved, true)
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 		h.forward(c, "/v1/responses")
 	}
@@ -89,6 +90,10 @@ func (h *Handler) HandleResponses(c *gin.Context, body []byte) {
 
 	backend := h.pickAllowed(c)
 	if backend == nil {
+		if allowFrom(c) != nil {
+			respondResponsesError(c, http.StatusNotFound, "invalid_request_error", "no available backend for model")
+			return
+		}
 		respondResponsesError(c, http.StatusServiceUnavailable, "api_error", "no available backend")
 		return
 	}
