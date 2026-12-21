@@ -35,7 +35,11 @@ func (h *Handler) ServeResponses(c *gin.Context, body []byte) {
 			locked = info.LockedModel
 		}
 	}
-	model, body := h.resolveRequestModel(body, locked)
+	model, body, err := h.resolveRequestModel(body, locked)
+	if err != nil {
+		respondResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
 	h.mu.RLock()
 	cfg := h.config
 	h.mu.RUnlock()

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/wjzhangq/claude-gateway/config"
 	"github.com/wjzhangq/claude-gateway/internal/auth"
@@ -284,11 +285,35 @@ func (h *Handler) routeFor(model, upstreamPath string) config.BackendRoute {
 	return cfg.RouteBackends(h.lb.GetBackendNames(), model, strings.HasSuffix(upstreamPath, "/responses"))
 }
 
+// topLevelModel returns the top-level "model" value and how many top-level
+// "model" keys the body contains. Duplicate keys are ambiguous: gjson reads
+// the first while many upstream parsers take the last, so callers reject them.
+func topLevelModel(body []byte) (model string, count int) {
+	res := gjson.ParseBytes(body)
+	if !res.IsObject() {
+		return "", 0
+	}
+	res.ForEach(func(k, v gjson.Result) bool {
+		if k.String() == "model" {
+			count++
+			if count == 1 {
+				model = v.String()
+			}
+		}
+		return true
+	})
+	return model, count
+}
+
 // resolveRequestModel applies the key lock, strips a trailing "-thinking"
 // pseudo-variant, then applies the first matching model_replacements pattern.
-// The returned body carries the same model the router will authorize.
-func (h *Handler) resolveRequestModel(body []byte, locked string) (string, []byte) {
-	reqModel := gjson.GetBytes(body, "model").String()
+// It rejects bodies with duplicate model keys and verifies the resulting body
+// carries the same model the router will authorize.
+func (h *Handler) resolveRequestModel(body []byte, locked string) (string, []byte, error) {
+	reqModel, count := topLevelModel(body)
+	if count > 1 {
+		return "", body, fmt.Errorf("request body has duplicate model fields")
+	}
 	if locked != "" && locked != reqModel {
 		body = ReplaceModelInBody(body, reqModel, locked)
 		reqModel = locked
@@ -308,7 +333,14 @@ func (h *Handler) resolveRequestModel(body []byte, locked string) (string, []byt
 			break
 		}
 	}
-	return reqModel, body
+	got, n := topLevelModel(body)
+	if n > 1 {
+		return "", body, fmt.Errorf("request body has duplicate model fields")
+	}
+	if n == 1 && got != reqModel {
+		return "", body, fmt.Errorf("request body model %q does not match resolved model %q", got, reqModel)
+	}
+	return reqModel, body, nil
 }
 
 // prepareBackend picks a backend allowed to serve model on upstreamPath.
@@ -525,12 +557,29 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 		if info, ok := keyInfo.(*auth.KeyInfo); ok {
 			locked = info.LockedModel
 		}
-		reqModel, body = h.resolveRequestModel(body, locked)
+		var resolveErr error
+		reqModel, body, resolveErr = h.resolveRequestModel(body, locked)
+		if resolveErr != nil {
+			h.writeRouteError(c, upstreamPath, http.StatusBadRequest, resolveErr.Error())
+			return
+		}
 	}
 
-	backend, stop := h.prepareBackend(c, reqModel, upstreamPath)
-	if stop {
-		return
+	var backend *Backend
+	if inDowngradedPeriod {
+		// Downgraded keys go straight to the configured fallback provider, so
+		// the backend model whitelist must not reject them first.
+		backend = h.lb.Pick()
+		if backend == nil {
+			h.writeRouteError(c, upstreamPath, http.StatusServiceUnavailable, "no available backend")
+			return
+		}
+	} else {
+		var stop bool
+		backend, stop = h.prepareBackend(c, reqModel, upstreamPath)
+		if stop {
+			return
+		}
 	}
 
 	// Inject stream_options for OpenAI endpoints
@@ -1667,8 +1716,9 @@ func (h *Handler) Models(c *gin.Context) {
 	cfg := h.config
 	h.mu.RUnlock()
 	if cfg != nil && len(cfg.BackendModelWhitelist) > 0 {
-		h.modelsFromWhitelist(c, cfg)
-		return
+		if h.modelsFromWhitelist(c, cfg) {
+			return
+		}
 	}
 
 	backend := h.lb.Pick()
@@ -1726,8 +1776,13 @@ func (h *Handler) Models(c *gin.Context) {
 
 // modelsFromWhitelist writes the configured model ids for prefixes that have
 // a routable backend, then appends public models from the request context.
-func (h *Handler) modelsFromWhitelist(c *gin.Context, cfg *config.Config) {
+// It returns false when no covered prefix is routable so the caller can fall
+// back to the legacy upstream listing.
+func (h *Handler) modelsFromWhitelist(c *gin.Context, cfg *config.Config) bool {
 	ids := cfg.AdvertisedModels(h.lb.RoutableNames())
+	if len(ids) == 0 {
+		return false
+	}
 	filtered := make([]gin.H, 0, len(ids))
 	for _, id := range ids {
 		filtered = append(filtered, gin.H{"id": id, "object": "model"})
@@ -1738,6 +1793,7 @@ func (h *Handler) modelsFromWhitelist(c *gin.Context, cfg *config.Config) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"object": "list", "data": filtered})
+	return true
 }
 
 // Passthrough forwards any other /v1/* path to the upstream backend.
@@ -1775,11 +1831,27 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 }
 
 // ReplaceModelInBody rewrites the "model" field in a JSON request body from
-// oldModel to newModel. Handles both "model":"value" and "model": "value" forms.
-// It is idempotent: when oldModel == newModel (or oldModel is absent) the body
-// is returned unchanged.
+// oldModel to newModel. Fast-path byte replacement handles the common
+// "model":"value" and "model": "value" forms while preserving exact formatting;
+// other valid JSON whitespace falls back to sjson so the forwarded body cannot
+// silently keep the old model. It is idempotent: when oldModel == newModel (or
+// oldModel is absent) the body is returned unchanged.
 func ReplaceModelInBody(body []byte, oldModel, newModel string) []byte {
-	body = bytes.Replace(body, []byte(`"model":"`+oldModel+`"`), []byte(`"model":"`+newModel+`"`), 1)
-	body = bytes.Replace(body, []byte(`"model": "`+oldModel+`"`), []byte(`"model": "`+newModel+`"`), 1)
+	if oldModel == newModel {
+		return body
+	}
+	replaced := bytes.Replace(body, []byte(`"model":"`+oldModel+`"`), []byte(`"model":"`+newModel+`"`), 1)
+	if !bytes.Equal(replaced, body) {
+		return replaced
+	}
+	replaced = bytes.Replace(body, []byte(`"model": "`+oldModel+`"`), []byte(`"model": "`+newModel+`"`), 1)
+	if !bytes.Equal(replaced, body) {
+		return replaced
+	}
+	if got, n := topLevelModel(body); n == 1 && got == oldModel {
+		if out, err := sjson.SetBytes(body, "model", newModel); err == nil {
+			return out
+		}
+	}
 	return body
 }

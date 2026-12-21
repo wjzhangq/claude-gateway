@@ -607,21 +607,10 @@ func (p *BackendModelWhitelist) findModel(model string) (BackendModelRule, bool)
 	return BackendModelRule{}, false
 }
 
-// RouteBackends decides which of names may serve model.
-// responsesEndpoint selects the /v1/responses rules: responses:true is a
-// native forward, responses:false is a deny, and a model that is not listed
-// on any covered backend falls through to Convert on uncovered backends.
-// An empty whitelist, a nil config, or an empty model leaves routing open.
-func (c *Config) RouteBackends(names []string, model string, responsesEndpoint bool) BackendRoute {
-	if c == nil || len(c.BackendModelWhitelist) == 0 || model == "" {
-		if responsesEndpoint {
-			return BackendRoute{Mode: RouteOpen, Convert: true}
-		}
-		return BackendRoute{Mode: RouteOpen}
-	}
-
-	var legacy, allowed, native []string
-	listed := false
+// classifyBackends splits names into uncovered legacy backends, backends
+// whose matching whitelist lists model (allowed), and those among them that
+// support the responses API natively (native).
+func (c *Config) classifyBackends(names []string, model string) (legacy, allowed, native []string, listed bool) {
 	for _, name := range names {
 		policy := c.whitelistFor(name)
 		if policy == nil {
@@ -638,19 +627,22 @@ func (c *Config) RouteBackends(names []string, model string, responsesEndpoint b
 			native = append(native, name)
 		}
 	}
+	return legacy, allowed, native, listed
+}
 
-	if !responsesEndpoint {
-		out := append(append([]string{}, allowed...), legacy...)
-		if len(out) == 0 {
-			return BackendRoute{
-				Mode:    RouteDeny,
-				Status:  404,
-				Message: "model is not available on the backend channel",
-			}
+func messagesRoute(allowed, legacy []string) BackendRoute {
+	out := append(append([]string{}, allowed...), legacy...)
+	if len(out) == 0 {
+		return BackendRoute{
+			Mode:    RouteDeny,
+			Status:  404,
+			Message: "model is not available on the backend channel",
 		}
-		return BackendRoute{Mode: RouteAllow, Allow: nameSet(out)}
 	}
+	return BackendRoute{Mode: RouteAllow, Allow: nameSet(out)}
+}
 
+func responsesRoute(legacy, native []string, listed bool) BackendRoute {
 	if len(native) > 0 {
 		return BackendRoute{Mode: RouteAllow, Allow: nameSet(native)}
 	}
@@ -669,6 +661,25 @@ func (c *Config) RouteBackends(names []string, model string, responsesEndpoint b
 		Status:  404,
 		Message: "model is not available on the backend channel",
 	}
+}
+
+// RouteBackends decides which of names may serve model.
+// responsesEndpoint selects the /v1/responses rules: responses:true is a
+// native forward, responses:false is a deny, and a model that is not listed
+// on any covered backend falls through to Convert on uncovered backends.
+// An empty whitelist, a nil config, or an empty model leaves routing open.
+func (c *Config) RouteBackends(names []string, model string, responsesEndpoint bool) BackendRoute {
+	if c == nil || len(c.BackendModelWhitelist) == 0 || model == "" {
+		if responsesEndpoint {
+			return BackendRoute{Mode: RouteOpen, Convert: true}
+		}
+		return BackendRoute{Mode: RouteOpen}
+	}
+	legacy, allowed, native, listed := c.classifyBackends(names, model)
+	if responsesEndpoint {
+		return responsesRoute(legacy, native, listed)
+	}
+	return messagesRoute(allowed, legacy)
 }
 
 // AdvertisedModels returns the deduplicated model ids from every whitelist

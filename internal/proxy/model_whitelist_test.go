@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wjzhangq/claude-gateway/config"
+	"github.com/wjzhangq/claude-gateway/internal/auth"
+	"github.com/wjzhangq/claude-gateway/internal/middleware"
 )
 
 func whitelistConfig() *config.Config {
@@ -271,5 +273,115 @@ func TestFailover_StaysInsideAllowSet(t *testing.T) {
 	defer resp.Body.Close()
 	if got.Name != "bad" || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("backend=%s status=%d", got.Name, resp.StatusCode)
+	}
+}
+
+func TestForward_DuplicateModelKeyRejected(t *testing.T) {
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	lx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer lx.Close()
+
+	h, _, _ := whitelistHandler(lx.URL, srv.URL, whitelistConfig())
+	w := postJSON(h, "/v1/messages", `{"model":"gpt-6.3-astra","model":"gpt-unlisted","messages":[]}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s, want 400", w.Code, w.Body.String())
+	}
+	if hit {
+		t.Fatal("duplicate model body must not reach upstream")
+	}
+}
+
+func TestForward_ModelReplacementHandlesWhitespace(t *testing.T) {
+	var got atomic.Value
+	record := func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.Store(string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}
+	ds := httptest.NewServer(http.HandlerFunc(record))
+	defer ds.Close()
+	lx := httptest.NewServer(http.HandlerFunc(record))
+	defer lx.Close()
+
+	h, _, _ := whitelistHandler(lx.URL, ds.URL, whitelistConfig())
+	body := "{\n  \"model\" : \"claude-sonnet-5-5-thinking\",\n  \"messages\":[]\n}"
+	w := postJSON(h, "/v1/messages", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	fwd, _ := got.Load().(string)
+	if !strings.Contains(fwd, `"claude-sonnet-5-5"`) || strings.Contains(fwd, "-thinking") {
+		t.Fatalf("forwarded body = %s, want base model", fwd)
+	}
+}
+
+func TestModels_FallsBackToLegacyUpstream(t *testing.T) {
+	lx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"claude-legacy-model"}]}`)
+	}))
+	defer lx.Close()
+	cfg := &config.Config{
+		BackendModelWhitelist: []config.BackendModelWhitelist{{
+			Prefix: "dasheng",
+			Models: []config.BackendModelRule{{Name: "claude-sonnet-5-5"}},
+		}},
+	}
+	h, _, ds := whitelistHandler(lx.URL, "http://ds", cfg)
+	ds.state.Store(stateIsolated)
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	h.Models(c)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "claude-legacy-model") {
+		t.Fatalf("status = %d body = %s, want legacy upstream models", w.Code, w.Body.String())
+	}
+}
+
+func TestForward_DowngradedPeriodBypassesWhitelist(t *testing.T) {
+	fb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer fb.Close()
+
+	h, _, _ := whitelistHandler("http://lx", "http://ds", whitelistConfig())
+	h.config.Fallback = "claude-fallback"
+	h.config.DowngradedTTL = time.Hour
+	h.config.PublicProviders = []config.PublicProvider{{
+		Name: "fb", AnthropicURL: fb.URL, APIKey: "k", Enabled: true,
+		Models: []string{"claude-fallback"},
+	}}
+	ks := auth.NewKeyStore()
+	info := &auth.KeyInfo{
+		UserID: 1, Itcode: "u1", Channel: "backend",
+		AutoDowngrade: true, DowngradedUntil: time.Now().Add(time.Hour),
+	}
+	ks.Add("sk-test", info)
+	h.keyStore = ks
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"gpt-unlisted","messages":[]}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Authorization", "Bearer sk-test")
+	c.Set(middleware.CtxKeyInfo, info)
+	h.forward(c, "/v1/messages")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s, want downgraded fallback success", w.Code, w.Body.String())
 	}
 }
