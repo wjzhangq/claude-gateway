@@ -139,7 +139,7 @@ backend_model_whitelist:
 	}
 }
 
-func TestConfigFileWhitelistMatchesDasheng(t *testing.T) {
+func TestConfigFileWhitelist(t *testing.T) {
 	data, err := os.ReadFile("config.yaml")
 	if os.IsNotExist(err) {
 		t.Skip("config.yaml is local and not committed")
@@ -163,21 +163,42 @@ func TestConfigFileWhitelistMatchesDasheng(t *testing.T) {
 	if !ok {
 		t.Fatal("lianxiang whitelist missing")
 	}
-	if len(lx.Models) != len(ds.Models) {
-		t.Fatalf("model counts dasheng=%d lianxiang=%d", len(ds.Models), len(lx.Models))
-	}
 	gptTrue := map[string]bool{
 		"gpt-6.1-sol": true, "gpt-6.2-astra": true, "gpt-6.2-sol": true, "gpt-6.3-astra": true,
 	}
 	listed := map[string]bool{}
-	for i, m := range ds.Models {
+	for _, m := range ds.Models {
 		listed[m.Name] = true
-		if lx.Models[i].Name != m.Name || lx.Models[i].Responses != m.Responses {
-			t.Fatalf("lianxiang[%d] = %+v, dasheng = %+v", i, lx.Models[i], m)
-		}
 		want := gptTrue[m.Name]
 		if m.Responses != want {
-			t.Fatalf("%s responses = %v, want %v", m.Name, m.Responses, want)
+			t.Fatalf("dasheng %s responses = %v, want %v", m.Name, m.Responses, want)
+		}
+	}
+	lxWanted := map[string]bool{
+		"claude-opus-4-5-20251101": false,
+		"claude-opus-4-6":          false,
+		"claude-opus-4-7":          false,
+		"claude-opus-4-8":          false,
+		"claude-opus-5":            false,
+		"claude-opus-5-5":          false,
+		"claude-sonnet-4-6":        false,
+		"claude-sonnet-5":          false,
+		"claude-sonnet-5-5":        false,
+		"gpt-6.3-astra":            true,
+	}
+	if len(lx.Models) != len(lxWanted) {
+		t.Fatalf("lianxiang model count = %d, want %d", len(lx.Models), len(lxWanted))
+	}
+	for _, m := range lx.Models {
+		want, ok := lxWanted[m.Name]
+		if !ok {
+			t.Fatalf("lianxiang unexpected model %q", m.Name)
+		}
+		if m.Responses != want {
+			t.Fatalf("lianxiang %s responses = %v, want %v", m.Name, m.Responses, want)
+		}
+		if !listed[m.Name] {
+			t.Fatalf("lianxiang model %q is not in the dasheng whitelist", m.Name)
 		}
 	}
 	// model_replacements runs before the whitelist check, so every target it
