@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -282,7 +284,7 @@ func (h *Handler) routeFor(model, upstreamPath string) config.BackendRoute {
 	h.mu.RLock()
 	cfg := h.config
 	h.mu.RUnlock()
-	return cfg.RouteBackends(h.lb.GetBackendNames(), model, strings.HasSuffix(upstreamPath, "/responses"))
+	return cfg.RouteBackends(h.lb.GetBackendNames(), model, config.EndpointForPath(upstreamPath))
 }
 
 // topLevelModel returns the top-level "model" value and how many top-level
@@ -305,11 +307,62 @@ func topLevelModel(body []byte) (model string, count int) {
 	return model, count
 }
 
+// requestModel extracts the model from a request body. JSON bodies are read
+// directly; multipart/form-data bodies (image edits/variations) carry the
+// model as a form field, so the multipart parts are scanned without altering
+// the original body.
+func requestModel(contentType string, body []byte) string {
+	if model := gjson.GetBytes(body, "model").String(); model != "" {
+		return model
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		return ""
+	}
+	boundary := params["boundary"]
+	if boundary == "" {
+		return ""
+	}
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			return ""
+		}
+		if part.FormName() == "model" {
+			value, _ := io.ReadAll(io.LimitReader(part, 512))
+			part.Close()
+			return strings.TrimSpace(string(value))
+		}
+		part.Close()
+	}
+}
+
 // resolveRequestModel applies the key lock, strips a trailing "-thinking"
 // pseudo-variant, then applies the first matching model_replacements pattern.
 // It rejects bodies with duplicate model keys and verifies the resulting body
-// carries the same model the router will authorize.
-func (h *Handler) resolveRequestModel(body []byte, locked string) (string, []byte, error) {
+// carries the same model the router will authorize. hint is the model already
+// extracted from the request (used verbatim for non-JSON multipart bodies,
+// which cannot be rewritten in place).
+func (h *Handler) resolveRequestModel(body []byte, locked, hint string) (string, []byte, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		if hint == "" {
+			return "", body, nil
+		}
+		if locked != "" && locked != hint {
+			return "", body, fmt.Errorf("locked model cannot be applied to a non-JSON request body")
+		}
+		h.mu.RLock()
+		replacements := h.modelReplacements
+		h.mu.RUnlock()
+		for pattern, replacement := range replacements {
+			if pattern != "" && strings.Contains(hint, pattern) && replacement != hint {
+				return "", body, fmt.Errorf("model replacements cannot be applied to a non-JSON request body")
+			}
+		}
+		return hint, body, nil
+	}
 	reqModel, count := topLevelModel(body)
 	if count > 1 {
 		return "", body, fmt.Errorf("request body has duplicate model fields")
@@ -406,8 +459,9 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 	}
 
 	// Extract model name from request body for usage tracking. gjson reads the
-	// one field without decoding the rest of the body.
-	reqModel := gjson.GetBytes(body, "model").String()
+	// one field without decoding the rest of the body; multipart image requests
+	// carry it as a form field.
+	reqModel := requestModel(c.GetHeader("Content-Type"), body)
 
 	// Strip per-session steganographic date markers before forwarding.
 	// Only applied to Claude models; the sanitizer's fast path makes this a
@@ -558,7 +612,7 @@ func (h *Handler) forward(c *gin.Context, upstreamPath string) {
 			locked = info.LockedModel
 		}
 		var resolveErr error
-		reqModel, body, resolveErr = h.resolveRequestModel(body, locked)
+		reqModel, body, resolveErr = h.resolveRequestModel(body, locked, reqModel)
 		if resolveErr != nil {
 			h.writeRouteError(c, upstreamPath, http.StatusBadRequest, resolveErr.Error())
 			return

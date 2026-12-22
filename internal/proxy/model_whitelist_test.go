@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"bytes"
 	"io"
 	"math/rand"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +27,7 @@ func whitelistConfig() *config.Config {
 				Models: []config.BackendModelRule{
 					{Name: "claude-sonnet-5-5", Responses: false},
 					{Name: "claude-only-lx", Responses: false},
+					{Name: "gpt-image-2", Responses: false, Image: true},
 				},
 			},
 			{
@@ -48,11 +51,15 @@ func whitelistHandler(lxURL, dsURL string, cfg *config.Config) (*Handler, *Backe
 }
 
 func postJSON(h *Handler, path, body string) *httptest.ResponseRecorder {
+	return postRaw(h, path, "application/json", body)
+}
+
+func postRaw(h *Handler, path, contentType, body string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Content-Type", contentType)
 	if strings.HasSuffix(path, "/responses") {
 		h.ServeResponses(c, []byte(body))
 		return w
@@ -383,5 +390,175 @@ func TestForward_DowngradedPeriodBypassesWhitelist(t *testing.T) {
 	h.forward(c, "/v1/messages")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s, want downgraded fallback success", w.Code, w.Body.String())
+	}
+}
+
+func multipartImageRequest(t *testing.T, model string) (string, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if model != "" {
+		if err := mw.WriteField("model", model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fw, err := mw.CreateFormFile("image", "dot.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte("fake-png")); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return mw.FormDataContentType(), buf.String()
+}
+
+func TestForward_ImagesRoutesOnlyImageBackend(t *testing.T) {
+	var lxHits, dsHits atomic.Int32
+	var gotPath, gotBody atomic.Value
+	lx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lxHits.Add(1)
+		gotPath.Store(r.URL.Path)
+		b, _ := io.ReadAll(r.Body)
+		gotBody.Store(string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"created":1,"data":[]}`)
+	}))
+	defer lx.Close()
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dsHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ds.Close()
+
+	h, _, _ := whitelistHandler(lx.URL, ds.URL, whitelistConfig())
+	body := `{"model":"gpt-image-2","prompt":"a red dot"}`
+	w := postJSON(h, "/v1/images/generations", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
+	}
+	if lxHits.Load() != 1 || dsHits.Load() != 0 {
+		t.Fatalf("hits lianxiang=%d dasheng=%d", lxHits.Load(), dsHits.Load())
+	}
+	if path, _ := gotPath.Load().(string); path != "/v1/images/generations" {
+		t.Fatalf("upstream path = %q", path)
+	}
+	if fwd, _ := gotBody.Load().(string); fwd != body {
+		t.Fatalf("forwarded body = %s, want %s", fwd, body)
+	}
+}
+
+func TestForward_ImageModelRejectedOnNonImageEndpoints(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	h, _, _ := whitelistHandler(srv.URL, srv.URL, whitelistConfig())
+	for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+		w := postJSON(h, path, `{"model":"gpt-image-2","messages":[]}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d body = %s, want 400", path, w.Code, w.Body.String())
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("image model reached upstream %d times", hits.Load())
+	}
+}
+
+func TestForward_NonImageModelRejectedOnImageEndpoint(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	h, _, _ := whitelistHandler(srv.URL, srv.URL, whitelistConfig())
+	w := postJSON(h, "/v1/images/generations", `{"model":"claude-sonnet-5-5","prompt":"x"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s, want 400", w.Code, w.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatal("non-image model must not reach upstream on image endpoint")
+	}
+}
+
+func TestForward_ImagesMultipartModelRouting(t *testing.T) {
+	var lxHits, dsHits atomic.Int32
+	var gotBody atomic.Value
+	lx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lxHits.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		gotBody.Store(string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"created":1,"data":[]}`)
+	}))
+	defer lx.Close()
+	ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dsHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ds.Close()
+
+	h, _, _ := whitelistHandler(lx.URL, ds.URL, whitelistConfig())
+
+	ct, body := multipartImageRequest(t, "gpt-image-2")
+	w := postRaw(h, "/v1/images/edits", ct, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("multipart image status = %d body = %s", w.Code, w.Body.String())
+	}
+	if lxHits.Load() != 1 || dsHits.Load() != 0 {
+		t.Fatalf("hits lianxiang=%d dasheng=%d", lxHits.Load(), dsHits.Load())
+	}
+	if fwd, _ := gotBody.Load().(string); fwd != body {
+		t.Fatalf("multipart body was modified during forwarding")
+	}
+
+	ct, body = multipartImageRequest(t, "claude-sonnet-5-5")
+	w = postRaw(h, "/v1/images/edits", ct, body)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("multipart non-image status = %d body = %s, want 400", w.Code, w.Body.String())
+	}
+	if lxHits.Load() != 1 || dsHits.Load() != 0 {
+		t.Fatalf("rejected multipart reached upstream: lianxiang=%d dasheng=%d", lxHits.Load(), dsHits.Load())
+	}
+
+	ct, body = multipartImageRequest(t, "gpt-image-2")
+	w = postRaw(h, "/v1/messages", ct, body)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("multipart image on messages status = %d body = %s, want 400", w.Code, w.Body.String())
+	}
+	if lxHits.Load() != 1 || dsHits.Load() != 0 {
+		t.Fatalf("rejected multipart reached upstream: lianxiang=%d dasheng=%d", lxHits.Load(), dsHits.Load())
+	}
+}
+
+func TestForward_ImageModelNoAvailableBackendIs404(t *testing.T) {
+	h, lx, _ := whitelistHandler("http://lx", "http://ds", whitelistConfig())
+	lx.state.Store(stateIsolated)
+	w := postJSON(h, "/v1/images/generations", `{"model":"gpt-image-2","prompt":"x"}`)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d body = %s, want 404", w.Code, w.Body.String())
+	}
+}
+
+func TestResolvePricing_GptImage(t *testing.T) {
+	pricing := map[string]config.ModelPricingEntry{
+		"*gpt-image*": {Input: 5, Output: 40, CacheRead: 1.25, CacheWrite: 0},
+	}
+	p := resolvePricing("gpt-image-2", pricing)
+	if p.Input != 5 || p.Output != 40 || p.CacheRead != 1.25 || p.CacheWrite != 0 {
+		t.Fatalf("pricing = %+v", p)
+	}
+	if got := costUSD("gpt-image-2", 1_000_000, 1_000_000, 0, 0, pricing); got != 45 {
+		t.Fatalf("cost = %v, want 45", got)
+	}
+	if got := costUSD("gpt-image-2", 0, 0, 1_000_000, 0, pricing); got != 1.25 {
+		t.Fatalf("cache read cost = %v, want 1.25", got)
 	}
 }

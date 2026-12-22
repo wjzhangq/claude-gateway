@@ -243,9 +243,35 @@ type AuthConfig struct {
 // BackendModelRule is one exact model a backend prefix is allowed to serve.
 // Responses reports whether that model is served natively on /v1/responses.
 // When false, a /v1/responses request for the model is rejected.
+// Image reports whether that model is served natively on /v1/images/*.
+// Image models are image-only: requests to any other endpoint are rejected.
 type BackendModelRule struct {
 	Name      string `yaml:"name"`
 	Responses bool   `yaml:"responses"`
+	Image     bool   `yaml:"image"`
+}
+
+// EndpointKind classifies the upstream API family a request targets.
+type EndpointKind int
+
+const (
+	// EndpointMessages covers /v1/messages and /v1/chat/completions.
+	EndpointMessages EndpointKind = iota
+	// EndpointResponses covers /v1/responses.
+	EndpointResponses
+	// EndpointImages covers every /v1/images/* path.
+	EndpointImages
+)
+
+// EndpointForPath maps an upstream path to its endpoint kind.
+func EndpointForPath(path string) EndpointKind {
+	if strings.HasSuffix(path, "/responses") {
+		return EndpointResponses
+	}
+	if strings.HasPrefix(path, "/v1/images/") {
+		return EndpointImages
+	}
+	return EndpointMessages
 }
 
 // BackendModelWhitelist is the model allowlist for every backend whose name
@@ -607,10 +633,11 @@ func (p *BackendModelWhitelist) findModel(model string) (BackendModelRule, bool)
 	return BackendModelRule{}, false
 }
 
-// classifyBackends splits names into uncovered legacy backends, backends
-// whose matching whitelist lists model (allowed), and those among them that
-// support the responses API natively (native).
-func (c *Config) classifyBackends(names []string, model string) (legacy, allowed, native []string, listed bool) {
+// classifyBackends splits names into uncovered legacy backends and backends
+// whose matching whitelist lists model and supports endpoint. listed reports
+// whether any covered backend lists model; imageOnly reports whether model is
+// marked image-capable on any covered backend (and is therefore image-only).
+func (c *Config) classifyBackends(names []string, model string, endpoint EndpointKind) (legacy, allowed []string, listed, imageOnly bool) {
 	for _, name := range names {
 		policy := c.whitelistFor(name)
 		if policy == nil {
@@ -622,12 +649,25 @@ func (c *Config) classifyBackends(names []string, model string) (legacy, allowed
 			continue
 		}
 		listed = true
-		allowed = append(allowed, name)
-		if entry.Responses {
-			native = append(native, name)
+		if entry.Image {
+			imageOnly = true
+		}
+		switch endpoint {
+		case EndpointResponses:
+			if entry.Responses && !entry.Image {
+				allowed = append(allowed, name)
+			}
+		case EndpointImages:
+			if entry.Image {
+				allowed = append(allowed, name)
+			}
+		default:
+			if !entry.Image {
+				allowed = append(allowed, name)
+			}
 		}
 	}
-	return legacy, allowed, native, listed
+	return legacy, allowed, listed, imageOnly
 }
 
 func messagesRoute(allowed, legacy []string) BackendRoute {
@@ -663,23 +703,57 @@ func responsesRoute(legacy, native []string, listed bool) BackendRoute {
 	}
 }
 
-// RouteBackends decides which of names may serve model.
-// responsesEndpoint selects the /v1/responses rules: responses:true is a
-// native forward, responses:false is a deny, and a model that is not listed
-// on any covered backend falls through to Convert on uncovered backends.
+func imagesRoute(legacy, allowed []string, listed bool) BackendRoute {
+	if len(allowed) > 0 {
+		return BackendRoute{Mode: RouteAllow, Allow: nameSet(allowed)}
+	}
+	if listed {
+		return BackendRoute{
+			Mode:    RouteDeny,
+			Status:  400,
+			Message: "model does not support the image API",
+		}
+	}
+	if len(legacy) > 0 {
+		return BackendRoute{Mode: RouteAllow, Allow: nameSet(legacy)}
+	}
+	return BackendRoute{
+		Mode:    RouteDeny,
+		Status:  404,
+		Message: "model is not available on the backend channel",
+	}
+}
+
+// RouteBackends decides which of names may serve model for endpoint.
+// For /v1/responses, responses:true is a native forward, responses:false is a
+// deny, and a model not listed on any covered backend falls through to Convert
+// on uncovered backends. For /v1/images/*, image:true marks capable backends,
+// listed models without image:true are denied, and unlisted models fall back
+// to uncovered backends. image:true models are rejected on other endpoints.
 // An empty whitelist, a nil config, or an empty model leaves routing open.
-func (c *Config) RouteBackends(names []string, model string, responsesEndpoint bool) BackendRoute {
+func (c *Config) RouteBackends(names []string, model string, endpoint EndpointKind) BackendRoute {
 	if c == nil || len(c.BackendModelWhitelist) == 0 || model == "" {
-		if responsesEndpoint {
+		if endpoint == EndpointResponses {
 			return BackendRoute{Mode: RouteOpen, Convert: true}
 		}
 		return BackendRoute{Mode: RouteOpen}
 	}
-	legacy, allowed, native, listed := c.classifyBackends(names, model)
-	if responsesEndpoint {
-		return responsesRoute(legacy, native, listed)
+	legacy, allowed, listed, imageOnly := c.classifyBackends(names, model, endpoint)
+	if endpoint != EndpointImages && imageOnly {
+		return BackendRoute{
+			Mode:    RouteDeny,
+			Status:  400,
+			Message: "model is image-only and cannot be used on this endpoint",
+		}
 	}
-	return messagesRoute(allowed, legacy)
+	switch endpoint {
+	case EndpointResponses:
+		return responsesRoute(legacy, allowed, listed)
+	case EndpointImages:
+		return imagesRoute(legacy, allowed, listed)
+	default:
+		return messagesRoute(allowed, legacy)
+	}
 }
 
 // AdvertisedModels returns the deduplicated model ids from every whitelist

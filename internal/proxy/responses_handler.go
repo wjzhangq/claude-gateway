@@ -35,7 +35,7 @@ func (h *Handler) ServeResponses(c *gin.Context, body []byte) {
 			locked = info.LockedModel
 		}
 	}
-	model, body, err := h.resolveRequestModel(body, locked)
+	model, body, err := h.resolveRequestModel(body, locked, "")
 	if err != nil {
 		respondResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -43,7 +43,7 @@ func (h *Handler) ServeResponses(c *gin.Context, body []byte) {
 	h.mu.RLock()
 	cfg := h.config
 	h.mu.RUnlock()
-	route := cfg.RouteBackends(h.lb.GetBackendNames(), model, true)
+	route := cfg.RouteBackends(h.lb.GetBackendNames(), model, config.EndpointResponses)
 	switch {
 	case route.Convert:
 		if route.Allow != nil {
