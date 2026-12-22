@@ -57,9 +57,6 @@ export default function DashboardPage() {
     backend_daily_limit: number
     backend_daily_used: number
     backend_daily_remaining: number
-    aws_daily_limit: number
-    aws_daily_used: number
-    aws_daily_remaining: number
   } | null>(null)
 
   useEffect(() => {
@@ -130,7 +127,7 @@ export default function DashboardPage() {
       <div className="mb-5 px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5">
         <span className="text-amber-500 mt-0.5 flex-shrink-0 text-base">&#9888;</span>
         <div className="text-sm text-amber-800">
-          <span className="font-semibold">OpenClaw 提示：</span>OpenClaw 客户端已被模型官方禁用，Backend 和 AWS 渠道均不支持 OpenClaw 请求。请使用其他客户端工具。
+          <span className="font-semibold">OpenClaw 提示：</span>OpenClaw 客户端已被模型官方禁用，Backend 渠道不支持 OpenClaw 请求。请使用其他客户端工具。
         </div>
       </div>
 

@@ -9,12 +9,6 @@ const userNav = [
   { to: '/playground', label: 'Playground' },
 ]
 
-const awsUserNav = [
-  { to: '/aws', label: 'AWS 仪表盘' },
-  { to: '/aws/keys', label: 'AWS Keys' },
-  { to: '/aws/usage', label: 'AWS 统计' },
-]
-
 const adminNav = [
   { to: '/admin/users', label: '用户管理' },
   { to: '/admin/keys', label: 'Key 管理' },
@@ -33,13 +27,6 @@ const insightNav = [
   { to: '/admin/insight', label: '算力洞察' },
 ]
 
-const awsAdminNav = [
-  { to: '/admin/aws/users', label: 'AWS 用户' },
-  { to: '/admin/aws/usage', label: 'AWS 使用统计' },
-  { to: '/admin/aws/user-daily', label: 'AWS 用户费用' },
-  { to: '/admin/aws/bedrock', label: 'Bedrock 统计' },
-]
-
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   `flex items-center px-3 py-2 rounded-lg text-sm font-medium transition-all ${
     isActive
@@ -48,7 +35,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   }`
 
 export default function Layout() {
-  const { user, isAdmin, isAWSEnabled, isAWSChannelClosed, setUser } = useAuth()
+  const { user, isAdmin, setUser } = useAuth()
   const navigate = useNavigate()
 
   const handleLogout = async () => {
@@ -82,26 +69,6 @@ export default function Layout() {
             ))}
           </div>
 
-          {isAWSEnabled && (
-            <>
-              <p className="px-3 pt-5 pb-2 text-[10px] font-semibold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
-                AWS
-                {isAWSChannelClosed && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-red-100 text-red-600 normal-case tracking-normal">
-                    已关闭
-                  </span>
-                )}
-              </p>
-              <div className="space-y-0.5">
-                {awsUserNav.map((item) => (
-                  <NavLink key={item.to} to={item.to} className={navLinkClass}>
-                    {item.label}
-                  </NavLink>
-                ))}
-              </div>
-            </>
-          )}
-
           {isAdmin && (
             <>
               <p className="px-3 pt-5 pb-2 text-[10px] font-semibold text-gray-400 uppercase tracking-widest">管理员</p>
@@ -115,21 +82,6 @@ export default function Layout() {
               <p className="px-3 pt-5 pb-2 text-[10px] font-semibold text-gray-400 uppercase tracking-widest">Insight</p>
               <div className="space-y-0.5">
                 {insightNav.map((item) => (
-                  <NavLink key={item.to} to={item.to} className={navLinkClass}>
-                    {item.label}
-                  </NavLink>
-                ))}
-              </div>
-              <p className="px-3 pt-5 pb-2 text-[10px] font-semibold text-gray-400 uppercase tracking-widest flex items-center gap-1.5">
-                AWS 管理
-                {isAWSChannelClosed && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-red-100 text-red-600 normal-case tracking-normal">
-                    已关闭
-                  </span>
-                )}
-              </p>
-              <div className="space-y-0.5">
-                {awsAdminNav.map((item) => (
                   <NavLink key={item.to} to={item.to} className={navLinkClass}>
                     {item.label}
                   </NavLink>

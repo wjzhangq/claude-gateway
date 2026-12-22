@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { adminListKeys, adminRenameKey, adminTransferKey, adminSearchUsers, adminSwitchKeyChannel, adminCreateKey, adminSetLockedModel } from '../api'
+import { adminListKeys, adminRenameKey, adminTransferKey, adminSearchUsers, adminCreateKey, adminSetLockedModel } from '../api'
 import { formatTime, formatDate } from '../utils/time'
 
 interface APIKeyWithUser {
@@ -7,11 +7,9 @@ interface APIKeyWithUser {
   user_id: number
   user_itcode: string
   user_name: string
-  user_aws_enabled: boolean
   name: string
   key: string
   status: string
-  channel: string
   auto_downgrade: boolean
   locked_model: string
   last_used_at: string | null
@@ -23,7 +21,6 @@ interface APIKeyWithUser {
 interface UserSuggestion {
   id: number
   itcode: string
-  aws_enabled: boolean
 }
 
 // Reusable itcode search input with dropdown
@@ -95,7 +92,6 @@ function ItcodeSearchInput({
               className="px-3.5 py-2 text-sm cursor-pointer hover:bg-red-50 hover:text-red-700 transition-colors flex items-center justify-between"
             >
               <span>{u.itcode}</span>
-              {u.aws_enabled && <span className="text-[10px] font-semibold text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded ring-1 ring-amber-100">AWS</span>}
             </li>
           ))}
         </ul>
@@ -107,7 +103,7 @@ function ItcodeSearchInput({
 function SkeletonRow() {
   return (
     <tr>
-      {[80, 80, 120, 60, 60, 80, 60, 70, 90, 110, 130].map((w, i) => (
+      {[80, 80, 120, 60, 80, 60, 70, 90, 110, 130].map((w, i) => (
         <td key={i} className="px-4 py-3.5">
           <div className="skeleton h-3.5 rounded" style={{ width: w }} />
         </td>
@@ -140,9 +136,7 @@ export default function AdminKeysPage() {
   // Create key form state
   const [createItcode, setCreateItcode] = useState('')
   const [createUserId, setCreateUserId] = useState('')
-  const [createUserAWSEnabled, setCreateUserAWSEnabled] = useState(false)
   const [createName, setCreateName] = useState('')
-  const [createAWS, setCreateAWS] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
   const [createSuccess, setCreateSuccess] = useState('')
@@ -188,13 +182,6 @@ export default function AdminKeysPage() {
     }
   }
 
-  const handleSwitchChannel = async (k: APIKeyWithUser) => {
-    const newCh = k.channel === 'aws' ? 'backend' : 'aws'
-    if (!confirm(`确认将 Key "${k.name || k.key.slice(0, 12)}" 切换到 ${newCh === 'aws' ? 'AWS' : 'Backend'} 渠道？`)) return
-    await adminSwitchKeyChannel(k.id, newCh)
-    load()
-  }
-
   const handleSetLockedModel = async (id: number) => {
     await adminSetLockedModel(id, lockValue.trim())
     setLockingId(null)
@@ -210,12 +197,11 @@ export default function AdminKeysPage() {
       const res = await adminCreateKey({
         user_id: Number(createUserId),
         name: createName.trim() || undefined,
-        channel: createAWS ? 'aws' : 'backend',
+        channel: 'backend',
       })
       const key = res.data.key
       setCreateSuccess(`已创建 Key: ${key?.key ?? ''}`)
       setCreateName('')
-      setCreateAWS(false)
       load(1)
       setPage(1)
     } catch (e: unknown) {
@@ -275,8 +261,8 @@ export default function AdminKeysPage() {
         <div className="flex items-center gap-2 flex-wrap">
           <ItcodeSearchInput
             value={createItcode}
-            onChange={(v) => { setCreateItcode(v); if (!v) { setCreateUserId(''); setCreateUserAWSEnabled(false) }; setCreateError(''); setCreateSuccess('') }}
-            onSelect={(u) => { setCreateUserId(String(u.id)); setCreateUserAWSEnabled(u.aws_enabled); setCreateAWS(false) }}
+            onChange={(v) => { setCreateItcode(v); if (!v) { setCreateUserId('') }; setCreateError(''); setCreateSuccess('') }}
+            onSelect={(u) => { setCreateUserId(String(u.id)) }}
             placeholder="搜索用户 itcode"
             className="w-48 px-3.5 py-2 border border-gray-200 rounded-xl text-sm bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-400 transition-all"
           />
@@ -286,17 +272,6 @@ export default function AdminKeysPage() {
             placeholder="Key 名称（可选）"
             className="w-44 px-3.5 py-2 border border-gray-200 rounded-xl text-sm bg-gray-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-400 transition-all"
           />
-          {createUserAWSEnabled && (
-            <label className="flex items-center gap-1.5 text-sm text-amber-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={createAWS}
-                onChange={(e) => setCreateAWS(e.target.checked)}
-                className="w-3.5 h-3.5 accent-amber-500"
-              />
-              AWS Key
-            </label>
-          )}
           <button
             onClick={handleCreate}
             disabled={creating || !createUserId}
@@ -328,7 +303,7 @@ export default function AdminKeysPage() {
         <table className="w-full text-sm min-w-[1000px]">
           <thead className="bg-gray-50/80">
             <tr>
-              {['用户', 'Key名称', 'Key', '状态', '渠道', '锁定模型', '请求数', '费用', '创建时间', '最后使用', '操作'].map((h) => (
+              {['用户', 'Key名称', 'Key', '状态', '锁定模型', '请求数', '费用', '创建时间', '最后使用', '操作'].map((h) => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-400 uppercase tracking-wide">{h}</th>
               ))}
             </tr>
@@ -337,7 +312,7 @@ export default function AdminKeysPage() {
             {loading ? (
               Array.from({ length: 5 }).map((_, i) => <SkeletonRow key={i} />)
             ) : keys.length === 0 ? (
-              <tr><td colSpan={11} className="px-4 py-10 text-center text-sm text-gray-400">暂无数据</td></tr>
+              <tr><td colSpan={10} className="px-4 py-10 text-center text-sm text-gray-400">暂无数据</td></tr>
             ) : (
               keys.map((k) => (
                 <tr key={k.id} className="hover:bg-gray-50/50 transition-colors">
@@ -365,15 +340,6 @@ export default function AdminKeysPage() {
                   <td className="px-4 py-3.5">
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ring-1 ${k.status === 'active' ? 'bg-green-50 text-green-700 ring-green-100' : 'bg-gray-100 text-gray-500 ring-gray-200'}`}>
                       {k.status === 'active' ? '启用' : '禁用'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ring-1 ${
-                      k.channel === 'aws'
-                        ? 'bg-amber-50 text-amber-700 ring-amber-100'
-                        : 'bg-blue-50 text-blue-700 ring-blue-100'
-                    }`}>
-                      {k.channel === 'aws' ? 'AWS' : 'Backend'}
                     </span>
                   </td>
                   <td className="px-4 py-3.5 text-xs text-gray-600 max-w-[140px]">
@@ -417,14 +383,6 @@ export default function AdminKeysPage() {
                       </button>
                       <button onClick={() => { setRenamingId(k.id); setRenameValue(k.name || '') }} className="text-xs text-blue-400 hover:text-blue-600 transition-colors">改名</button>
                       <button onClick={() => { setTransferId(k.id); setTransferTarget('') }} className="text-xs text-purple-400 hover:text-purple-600 transition-colors">转移</button>
-                      {k.user_aws_enabled && (
-                        <button
-                          onClick={() => handleSwitchChannel(k)}
-                          className={`text-xs transition-colors ${k.channel === 'aws' ? 'text-gray-400 hover:text-gray-600' : 'text-amber-500 hover:text-amber-700'}`}
-                        >
-                          {k.channel === 'aws' ? '切换 Backend' : '切换 AWS'}
-                        </button>
-                      )}
                     </div>
                   </td>
                 </tr>

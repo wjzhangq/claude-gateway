@@ -52,7 +52,7 @@ export default function AdminInsightRankingPage({ onSelectUser }: { onSelectUser
     <div className="p-6 max-w-[1200px] mx-auto">
       <h1 className="text-xl font-semibold text-gray-900 mb-1">用量排名</h1>
       <p className="text-sm text-gray-400 mb-5">
-        全量用户 Token / 费用排名（backend + aws 合并）· 数据截止 <b className="text-gray-600">{dataUpdatedAt || '—'}</b>
+        全量用户 Token / 费用排名 · 数据截止 <b className="text-gray-600">{dataUpdatedAt || '—'}</b>
       </p>
 
       <div className="flex gap-3 items-center mb-4 flex-wrap">
@@ -94,7 +94,6 @@ export default function AdminInsightRankingPage({ onSelectUser }: { onSelectUser
               <th className="px-4 py-3 text-left">渠道</th>
               <th className="px-4 py-3 text-right">Token 总量</th>
               <th className="px-4 py-3 text-right">Backend</th>
-              <th className="px-4 py-3 text-right">AWS</th>
               <th className="px-4 py-3 text-right">总费用</th>
               <th className="px-4 py-3 text-right">请求</th>
               <th className="px-4 py-3 text-left">标签</th>
@@ -102,9 +101,9 @@ export default function AdminInsightRankingPage({ onSelectUser }: { onSelectUser
           </thead>
           <tbody className="divide-y divide-gray-50">
             {loading ? (
-              <tr><td colSpan={9} className="px-4 py-10 text-center text-gray-400">加载中…</td></tr>
+              <tr><td colSpan={8} className="px-4 py-10 text-center text-gray-400">加载中…</td></tr>
             ) : sorted.length === 0 ? (
-              <tr><td colSpan={9} className="px-4 py-10 text-center text-gray-400">暂无数据</td></tr>
+              <tr><td colSpan={8} className="px-4 py-10 text-center text-gray-400">暂无数据</td></tr>
             ) : sorted.map((u, i) => (
               <tr key={u.user_id} className="hover:bg-gray-50/60">
                 <td className="px-4 py-3 text-gray-400 text-xs">{i + 1}</td>
@@ -118,18 +117,15 @@ export default function AdminInsightRankingPage({ onSelectUser }: { onSelectUser
                   <div className="text-[11px] text-gray-400">{u.itcode}</div>
                 </td>
                 <td className="px-4 py-3">
-                  {u.channels.map(c => (
+                  {u.channels.filter(c => c !== 'aws').map(c => (
                     <span
                       key={c}
-                      className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium mr-1 ${
-                        c === 'aws' ? 'bg-orange-100 text-orange-700' : 'bg-blue-100 text-blue-700'
-                      }`}
+                      className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium mr-1 bg-blue-100 text-blue-700"
                     >{c}</span>
                   ))}
                 </td>
                 <td className="px-4 py-3 text-right font-semibold">{formatTokens(u.all_tokens)}</td>
                 <td className="px-4 py-3 text-right text-gray-600">{formatTokens(u.backend_tokens)}</td>
-                <td className="px-4 py-3 text-right text-gray-600">{u.aws_tokens > 0 ? formatTokens(u.aws_tokens) : '-'}</td>
                 <td className="px-4 py-3 text-right text-red-600">{formatCost(u.total_cost)}</td>
                 <td className="px-4 py-3 text-right text-gray-600">{u.total_requests.toLocaleString()}</td>
                 <td className="px-4 py-3">

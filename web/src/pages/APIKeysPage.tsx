@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
-import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, switchKeyChannel, setLockedModel } from '../api'
-import { useAuth } from '../context/AuthContext'
+import { listKeys, createKey, disableKey, enableKey, deleteKey, setAutoDowngrade, renameKey, setLockedModel } from '../api'
 import { formatTime, formatDate } from '../utils/time'
 
 interface APIKey {
@@ -15,14 +14,13 @@ interface APIKey {
   requests: number
   cost_usd: number
   backend_cost_usd: number
-  aws_cost_usd: number
   total_cost_usd: number
 }
 
 function SkeletonRow() {
   return (
     <tr>
-      {[80, 160, 60, 50, 80, 70, 70, 80, 80, 80, 90, 110, 120].map((w, i) => (
+      {[80, 160, 60, 50, 80, 70, 70, 80, 80, 90, 110].map((w, i) => (
         <td key={i} className="px-4 py-3.5">
           <div className="skeleton h-3.5 rounded" style={{ width: w }} />
         </td>
@@ -32,7 +30,6 @@ function SkeletonRow() {
 }
 
 export default function APIKeysPage() {
-  const { isAWSEnabled, isAWSChannelClosed } = useAuth()
   const [keys, setKeys] = useState<APIKey[]>([])
   const [loading, setLoading] = useState(true)
   const [showCreate, setShowCreate] = useState(false)
@@ -47,53 +44,11 @@ export default function APIKeysPage() {
   const [lockingId, setLockingId] = useState<number | null>(null)
   const [lockValue, setLockValue] = useState('')
   const [expandedId, setExpandedId] = useState<number | null>(null)
-  const [teamaiUrl, setTeamaiUrl] = useState<string | null>(null)
-  const [teamaiUrlCopied, setTeamaiUrlCopied] = useState(false)
-
-  const TEAMAI_BASE_URL = 'https://sky.tinyandbeautiful.com/v1'
-  const TEAMAI_CONTEXT_WINDOW = 200000
-  const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
   const handleCopy = (id: number, key: string) => {
     navigator.clipboard.writeText(key)
     setCopied(id)
     setTimeout(() => setCopied(null), 2000)
-  }
-
-  const buildTeamAIUrl = (k: APIKey) => {
-    const params = new URLSearchParams({
-      name: k.name || 'Sky Gateway',
-      baseUrl: TEAMAI_BASE_URL,
-      apiKey: k.key,
-      apiType: 'openai-compatible',
-      contextWindow: String(TEAMAI_CONTEXT_WINDOW),
-      models: k.locked_model || DEFAULT_MODEL,
-    })
-    return `teamai://action/add-model?${params.toString()}`
-  }
-
-  // 由 <a href> 原生触发 teamai://；若 1.5s 内页面未失焦，认为未安装/未注册 TeamAI，弹窗兜底
-  const handleTeamAIClick = (url: string) => {
-    let launched = false
-    const onBlur = () => { launched = true }
-    const onVisibility = () => { if (document.hidden) launched = true }
-    window.addEventListener('blur', onBlur)
-    document.addEventListener('visibilitychange', onVisibility)
-    setTimeout(() => {
-      window.removeEventListener('blur', onBlur)
-      document.removeEventListener('visibilitychange', onVisibility)
-      if (!launched) {
-        setTeamaiUrlCopied(false)
-        setTeamaiUrl(url)
-      }
-    }, 1500)
-  }
-
-  const handleCopyTeamAIUrl = () => {
-    if (!teamaiUrl) return
-    navigator.clipboard.writeText(teamaiUrl)
-    setTeamaiUrlCopied(true)
-    setTimeout(() => setTeamaiUrlCopied(false), 2000)
   }
 
   const load = () => {
@@ -155,12 +110,6 @@ export default function APIKeysPage() {
   const handleSetLockedModel = async (id: number) => {
     await setLockedModel(id, lockValue.trim())
     setLockingId(null)
-    load()
-  }
-
-  const handleSwitchChannel = async (id: number) => {
-    if (!confirm('确认将此 Key 切换到 AWS 渠道？切换后将使用 AWS Bedrock 处理请求。')) return
-    await switchKeyChannel(id, 'aws')
     load()
   }
 
@@ -234,7 +183,7 @@ export default function APIKeysPage() {
         <table className="w-full text-sm min-w-[1100px]">
           <thead className="bg-gray-50/80">
             <tr>
-              {['名称', 'Key', '状态', '自动降级', '锁定模型', '请求数', 'Backend费用', 'AWS费用', '总费用', '创建时间', '最后使用', '操作'].map((h) => (
+              {['名称', 'Key', '状态', '自动降级', '锁定模型', '请求数', 'Backend费用', '总费用', '创建时间', '最后使用', '操作'].map((h) => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-gray-400 uppercase tracking-wide">
                   {h}
                 </th>
@@ -246,7 +195,7 @@ export default function APIKeysPage() {
               Array.from({ length: 3 }).map((_, i) => <SkeletonRow key={i} />)
             ) : keys.length === 0 ? (
               <tr>
-                <td colSpan={12} className="px-4 py-10 text-center text-sm text-gray-400">暂无 API Key</td>
+                <td colSpan={11} className="px-4 py-10 text-center text-sm text-gray-400">暂无 API Key</td>
               </tr>
             ) : (
               keys.map((k) => (
@@ -329,7 +278,6 @@ export default function APIKeysPage() {
                   </td>
                   <td className="px-4 py-3.5 text-gray-600 text-xs">{(k.requests || 0).toLocaleString()}</td>
                   <td className="px-4 py-3.5 text-gray-800 text-xs font-medium">${(k.backend_cost_usd || 0).toFixed(4)}</td>
-                  <td className="px-4 py-3.5 text-amber-700 text-xs font-medium">${(k.aws_cost_usd || 0).toFixed(4)}</td>
                   <td className="px-4 py-3.5 text-gray-600 text-xs">${(k.total_cost_usd ?? k.cost_usd ?? 0).toFixed(4)}</td>
                   <td className="px-4 py-3.5 text-gray-400 text-xs">
                     {formatDate(k.created_at)}
@@ -345,14 +293,12 @@ export default function APIKeysPage() {
                       >
                         {copied === k.id ? '✓ 已复制' : '复制'}
                       </button>
-                      <a
-                        href={buildTeamAIUrl(k)}
-                        onClick={() => handleTeamAIClick(buildTeamAIUrl(k))}
-                        className="text-xs text-indigo-500 hover:text-indigo-700 transition-colors whitespace-nowrap"
-                        title="配置到 TeamAI"
+                      <button
+                        onClick={() => setRevealedId(revealedId === k.id ? null : k.id)}
+                        className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
                       >
-                        TeamAI
-                      </a>
+                        {revealedId === k.id ? '隐藏' : '查看'}
+                      </button>
                       <button
                         onClick={() => setExpandedId(expandedId === k.id ? null : k.id)}
                         className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
@@ -362,12 +308,6 @@ export default function APIKeysPage() {
                     </div>
                     {expandedId === k.id && (
                     <div className="flex items-center gap-3 mt-2">
-                      <button
-                        onClick={() => setRevealedId(revealedId === k.id ? null : k.id)}
-                        className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
-                      >
-                        {revealedId === k.id ? '隐藏' : '查看'}
-                      </button>
                       <button
                         onClick={() => startRename(k)}
                         className="text-xs text-blue-400 hover:text-blue-600 transition-colors"
@@ -388,14 +328,6 @@ export default function APIKeysPage() {
                       >
                         删除
                       </button>
-                      {isAWSEnabled && !isAWSChannelClosed && (
-                        <button
-                          onClick={() => handleSwitchChannel(k.id)}
-                          className="text-xs text-orange-400 hover:text-orange-600 transition-colors"
-                        >
-                          切换 AWS
-                        </button>
-                      )}
                     </div>
                     )}
                   </td>
@@ -405,40 +337,6 @@ export default function APIKeysPage() {
           </tbody>
         </table>
       </div>
-
-      {/* TeamAI URL fallback dialog */}
-      {teamaiUrl && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm" onClick={() => setTeamaiUrl(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-[500px] p-6 border border-gray-100" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-gray-900">配置到 TeamAI</h3>
-              <button onClick={() => setTeamaiUrl(null)} className="w-6 h-6 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors text-sm">✕</button>
-            </div>
-            <div className="space-y-4">
-              <p className="text-sm text-gray-600">
-                未检测到 TeamAI 启动。请确认已安装 TeamAI 客户端后重试，或复制以下链接在已安装 TeamAI 的设备上打开：
-              </p>
-              <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 font-mono text-xs text-gray-700 break-all">
-                <code>{teamaiUrl}</code>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setTeamaiUrl(null)}
-                  className="px-4 py-2 text-sm border border-gray-200 rounded-xl hover:bg-gray-50 transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  onClick={handleCopyTeamAIUrl}
-                  className="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl hover:bg-indigo-700 transition-colors"
-                >
-                  {teamaiUrlCopied ? '✓ 已复制' : '复制 URL'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

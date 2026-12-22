@@ -42,8 +42,6 @@ export default function AdminQuotaPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [backendMax, setBackendMax] = useState('')
-  const [awsDailyMax, setAwsDailyMax] = useState('')
-  const [awsMonthlyMax, setAwsMonthlyMax] = useState('')
   const [restrictions, setRestrictions] = useState<ProviderRestriction[]>([])
 
   const [overrides, setOverrides] = useState<QuotaOverride[]>([])
@@ -59,8 +57,6 @@ export default function AdminQuotaPage() {
     adminGetConfigLimits()
       .then((res) => {
         setBackendMax(String(res.data.backend_daily_max))
-        setAwsDailyMax(String(res.data.aws_daily_max))
-        setAwsMonthlyMax(String(res.data.aws_monthly_max ?? 0))
         setRestrictions(res.data.public_provider_restrictions ?? [])
       })
       .catch(() => {})
@@ -82,8 +78,6 @@ export default function AdminQuotaPage() {
     try {
       await adminUpdateConfigLimits({
         backend_daily_max: Number(backendMax),
-        aws_daily_max: Number(awsDailyMax),
-        aws_monthly_max: Number(awsMonthlyMax),
       })
       toast('全局额度已更新')
       fetchGlobal()
@@ -150,7 +144,7 @@ export default function AdminQuotaPage() {
       {/* 全局设置 */}
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-6 mb-6">
         <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">全局上限</h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div>
             <label className="block text-sm text-gray-500 mb-1">Backend 每日上限 (USD)</label>
             <input
@@ -158,29 +152,6 @@ export default function AdminQuotaPage() {
               value={backendMax}
               onChange={(e) => setBackendMax(e.target.value)}
               className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-red-500/20 focus:border-red-400 outline-none transition"
-              disabled={loading}
-            />
-          </div>
-          <div>
-            <label className="block text-sm text-gray-500 mb-1">AWS 每日上限 (USD)</label>
-            <input
-              type="number"
-              value={awsDailyMax}
-              onChange={(e) => setAwsDailyMax(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-red-500/20 focus:border-red-400 outline-none transition"
-              disabled={loading}
-            />
-          </div>
-          <div>
-            <label className="block text-sm text-gray-500 mb-1">
-              AWS 每月上限 (USD)
-              <span className="ml-1.5 text-xs text-amber-500 font-normal">若 &gt; 0 则启用月计费</span>
-            </label>
-            <input
-              type="number"
-              value={awsMonthlyMax}
-              onChange={(e) => setAwsMonthlyMax(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 outline-none transition"
               disabled={loading}
             />
           </div>

@@ -120,16 +120,10 @@ export default function AdminInsightUserPage(
     )
   }
 
-  // Merge backend + aws daily trend by date for the chart
-  const trendMap: Record<string, { date: string; backend: number; aws: number }> = {}
-  for (const p of insight.daily_trend.backend || []) {
-    trendMap[p.date] = { date: p.date, backend: p.tokens, aws: 0 }
-  }
-  for (const p of insight.daily_trend.aws || []) {
-    if (!trendMap[p.date]) trendMap[p.date] = { date: p.date, backend: 0, aws: 0 }
-    trendMap[p.date].aws = p.tokens
-  }
-  const trend = Object.values(trendMap).sort((a, b) => a.date.localeCompare(b.date))
+  // Daily backend trend by date for the chart
+  const trend = [...(insight.daily_trend.backend || [])]
+    .map(p => ({ date: p.date, backend: p.tokens }))
+    .sort((a, b) => a.date.localeCompare(b.date))
 
   return (
     <div className="p-6 max-w-[1200px] mx-auto">
@@ -142,13 +136,12 @@ export default function AdminInsightUserPage(
         <Stat label="ITCode" value={insight.user.itcode} />
         <Stat label="状态" value={insight.user.status} />
         <Stat label="部门" value={insight.org_tag.department || '未设置'} />
-        <Stat label="角色 / AWS" value={`${insight.org_tag.role_tag} · ${insight.user.aws_enabled ? '已开通' : '未开通'}`} />
+        <Stat label="角色" value={insight.org_tag.role_tag} />
       </div>
 
       {/* Summary */}
       <div className="grid grid-cols-2 gap-4 mb-4">
         {insight.summary.backend && <SummaryCard channel="backend" s={insight.summary.backend} />}
-        {insight.summary.aws && <SummaryCard channel="aws" s={insight.summary.aws} />}
       </div>
 
       {/* Daily trend chart */}
@@ -163,7 +156,6 @@ export default function AdminInsightUserPage(
               <Tooltip formatter={(v) => formatTokens(Number(v))} />
               <Legend />
               <Line type="monotone" dataKey="backend" name="Backend" stroke="#dc2626" strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="aws" name="AWS" stroke="#ea580c" strokeWidth={2} dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -172,7 +164,7 @@ export default function AdminInsightUserPage(
       {/* Model distribution */}
       <div className="bg-white rounded-xl shadow-sm p-5 mb-4">
         <h4 className="text-sm font-medium text-gray-700 mb-3">模型使用分布</h4>
-        {(['backend', 'aws'] as const).map(ch => {
+        {(['backend'] as const).map(ch => {
           const models = insight.model_distribution[ch] || []
           if (models.length === 0) return null
           return (

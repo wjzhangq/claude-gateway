@@ -8,7 +8,6 @@ import {
 interface UserSuggestion {
   id: number
   itcode: string
-  aws_enabled: boolean
 }
 
 function ItcodeSearchInput({

@@ -18,7 +18,6 @@ interface User {
   cost_usd: number
   oc_cost_usd: number
   backend_cost_usd: number
-  aws_cost_usd: number
 }
 
 interface Group {
@@ -469,7 +468,6 @@ export default function AdminUsersPage() {
                 { key: 'requests', label: '请求数' },
                 { key: 'backend_cost_usd', label: 'Backend 费用' },
                 { key: 'oc_cost_usd', label: 'OC 费用' },
-                { key: 'aws_cost_usd', label: 'AWS 费用' },
                 { key: 'last_used_at', label: '最后使用' },
                 { key: 'created_at', label: '注册时间' },
                 { key: '', label: '操作' },
@@ -545,7 +543,6 @@ export default function AdminUsersPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3.5 font-medium text-amber-700">${(u.aws_cost_usd || 0).toFixed(4)}</td>
                     <td className="px-4 py-3.5 text-gray-400 text-xs">
                       {formatTime(u.last_used_at)}
                     </td>
